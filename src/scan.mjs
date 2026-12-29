@@ -19,7 +19,7 @@ export async function scanSourceKey(meta,frameSha,revision) {
   // are retained for non-concert videos. This is a scan identifier, NOT proof of file identity.
   return hex(await crypto.subtle.digest('SHA-256',enc.encode(JSON.stringify([meta.recordedAt,meta.sourceName,frameSha,revision]))));
 }
-export const readScan=(db,key)=>db.prepare('SELECT outcome,recorded_at,media_sha256 FROM archive_scan_items WHERE source_key=?').bind(key).first();
+export const readScan=(db,key)=>db.prepare('SELECT outcome,recorded_at,media_sha256,model_revision FROM archive_scan_items WHERE source_key=?').bind(key).first();
 export async function scanResult(env,meta,frameSha,revision,r,cached) {
   if(!meta)return {};
   const sourceKey=await scanSourceKey(meta,frameSha,revision);
@@ -34,13 +34,13 @@ export async function scanResult(env,meta,frameSha,revision,r,cached) {
   return {sourceKey,recordedAt:meta.recordedAt,scanOutcome:item?.outcome||'pending',scanComplete:!!item&&item.outcome!=='pending'};
 }
 export const isScanPath=p=>p==='/api/scan/next'||p==='/api/scan/complete';
-export async function scanRoute(req,env,path,json,boundedBody) {
+export async function scanRoute(req,env,path,json,boundedBody,revision) {
   if(path==='/api/scan/next'&&req.method==='GET'){
     const p=await env.DB.prepare(`SELECT MAX(CASE WHEN outcome<>'pending' THEN recorded_at END) AS last_completed_at,
       COALESCE(SUM(outcome<>'pending'),0) AS completed,
       COALESCE(SUM(outcome='archived'),0) AS archived,
       COALESCE(SUM(outcome IN ('uncertain','failed','oversized')),0) AS review,
-      COALESCE(SUM(outcome='pending'),0) AS pending, MIN(CASE WHEN outcome='pending' THEN recorded_at END) AS earliest_pending_at FROM archive_scan_items`).first();
+      COALESCE(SUM(outcome='pending'),0) AS pending, MIN(CASE WHEN outcome='pending' THEN recorded_at END) AS earliest_pending_at FROM archive_scan_items WHERE model_revision=?`).bind(revision).first();
     const anchor=p.last_completed_at?Math.min(Date.parse(p.last_completed_at),p.earliest_pending_at?Date.parse(p.earliest_pending_at):Infinity):0;
     const date=Math.max(0,anchor-5000);
     // Never use a scan checkpoint as a deletion authorization. It can skip old imports.
@@ -52,7 +52,7 @@ export async function scanRoute(req,env,path,json,boundedBody) {
   const key=b?.sourceKey;
   if(!shaValid(key))return json(400,{error:'invalid_source_key'});
   const item=await readScan(env.DB,key);
-  if(!item)return json(404,{error:'scan_item_not_found'});
+  if(!item||item.model_revision!==revision)return json(404,{error:'scan_item_not_found'});
   if(item.outcome!=='pending')return json(200,{scanComplete:true,scanOutcome:item.outcome,sourceKey:key,alreadyComplete:true});
   if(b.outcome==='oversized'){
     const size=Number(b.size);

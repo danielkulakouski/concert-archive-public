@@ -4,22 +4,22 @@ import archive,{frameDimensions,decide,authorized} from '../src/archive.mjs';
 const jpeg=Uint8Array.from([255,216,255,192,0,11,8,0,16,0,16,1,1,17,0,255,217]);
 const host='archive.test', secret='z'.repeat(40);
 function fixture() {
-  const claims=new Map();let calls=0,requests=0;
+  const claims=new Map();const prompts=[];let calls=0,requests=0;
   const env={PILOT_HOST:host,SHORTCUT_TOKEN:secret,AI:{async run(model,input){
-    calls++;assert.equal(model,'@cf/cloudflare/clef-flash');assert.equal(input.model,'clef-flash');assert.match(input.images[0],/^data:image\/jpeg;base64,/);
+    calls++;prompts.push(input.questions.concert.instructions);assert.equal(model,'@cf/cloudflare/clef-flash');assert.equal(input.model,'clef-flash');assert.match(input.images[0],/^data:image\/jpeg;base64,/);
     return {answers:{concert:{noul:0.98}}};
   }},DB:{prepare(sql){
     let args=[];
     const stmt={bind(...values){args=values;return stmt;},async first(){
       if(sql.includes('archive_api_requests')){requests++;return requests<=500?{count:requests}:null;}
       if(sql.startsWith('SELECT ai_enabled'))return {ai_enabled:1};
-      if(sql.startsWith('SELECT decision'))return claims.get(args[0])||null;
-      if(sql.startsWith('INSERT INTO archive_ai_claims')){if(claims.has(args[0]))return null;claims.set(args[0],{decision:'pending',probability:null});return {decision:'pending'};}
+      if(sql.startsWith('SELECT decision'))return claims.get(args[0]+':'+args[1])||null;
+      if(sql.startsWith('INSERT INTO archive_ai_claims')){if(claims.has(args[0]+':'+args[1]))return null;claims.set(args[0]+':'+args[1],{decision:'pending',probability:null});return {decision:'pending'};}
       throw new Error('unexpected '+sql);
-    },async run(){if(sql.startsWith('UPDATE archive_ai_claims')){claims.set(args[2],{decision:args[0],probability:args[1]});return {};}throw new Error('unexpected');}};
+    },async run(){if(sql.startsWith('UPDATE archive_ai_claims')){claims.set(args[2]+':'+args[3],{decision:args[0],probability:args[1]});return {};}throw new Error('unexpected');}};
     return stmt;
   }}};
-  return {env,claims,calls:()=>calls,requests:()=>requests};
+  return {env,claims,prompts,calls:()=>calls,requests:()=>requests};
 }
 const request=(body=jpeg,token=secret,type='image/jpeg',h=host)=>new Request('https://'+h+'/api/classify',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':type},body});
 test('frame format and dimensions',()=>{
@@ -68,4 +68,23 @@ test('stage diagnostic retains only allowlisted codes and field names; original 
   assert.equal((await response.json()).uploadUrl,'private-url');
   await recordStage(db,'/api/scan/classify',Response.json({error:'private text'}));
   assert.equal(stored[2],'other');
+});
+
+test('custom criteria sent to AI and change cache revision; invalid config fails closed',async()=>{
+  const f=fixture();
+  const first=await (await archive.fetch(request(),f.env)).json();
+  assert.equal(first.targetLabel,'concert');
+  const original=f.prompts[0];
+  f.env.ARCHIVE_MATCH_LABEL='instrument practice';
+  f.env.ARCHIVE_MATCH_INSTRUCTIONS='Is a person visibly playing a musical instrument?';
+  const changed=await (await archive.fetch(request(),f.env)).json();
+  assert.equal(changed.targetLabel,'instrument practice');
+  assert.notEqual(changed.modelRevision,first.modelRevision);
+  assert.equal(changed.cached,false);
+  assert.notEqual(f.prompts[1],original);
+  assert.equal(f.prompts[1],f.env.ARCHIVE_MATCH_INSTRUCTIONS);
+  assert.equal((await (await archive.fetch(request(),f.env)).json()).cached,true);
+  f.env.ARCHIVE_MATCH_INSTRUCTIONS=' ';
+  assert.equal((await archive.fetch(request(),f.env)).status,503);
+  assert.equal(f.calls(),2);
 });

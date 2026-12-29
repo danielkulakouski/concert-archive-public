@@ -1,3 +1,4 @@
+import {MATCH_THRESHOLD} from './classification-config.mjs';
 import {signArchive,signingConfigured,objectKey} from './r2-sign.mjs';
 const hex=bytes=>bytes?Array.from(new Uint8Array(bytes),x=>x.toString(16).padStart(2,'0')).join(''):null;
 const MAX_BYTES=5000000000;
@@ -79,7 +80,7 @@ async function init(b,env,json,revision){
   if(!input)return json(400,{error:'invalid_upload_metadata',invalidFields:metadataIssues(b),maxBytes:MAX_BYTES});
   const {sha256,md5,size,frameSha256,name,mime,recordedAt,captureDay}=input;
   const proof=await env.DB.prepare("SELECT decision,probability FROM archive_ai_claims WHERE frame_sha256=? AND model_revision=?").bind(frameSha256,revision).first();
-  if(proof?.decision!=='concert'||!(proof.probability>=0.95))return json(403,{error:'concert_evidence_required'});
+  if(proof?.decision!=='concert'||!(proof.probability>=MATCH_THRESHOLD))return json(403,{error:'concert_evidence_required'});
   const prior=await readRow(env.DB,sha256);
   if(prior){
     if(prior.md5!==md5||prior.size!==size)return json(409,{error:'digest_metadata_conflict'});

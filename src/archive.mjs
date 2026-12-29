@@ -1,7 +1,6 @@
 import {scanHeaders,scanMetadataIssues,scanResult,isScanPath,scanRoute} from './scan.mjs';
 import {isUploadPath,uploadRoute} from './uploads.mjs';
-const MODEL = '@cf/cloudflare/clef-flash';
-const REVISION = 'clef-flash-concert-v1';
+import {MODEL,MODEL_INPUT_NAME,MODEL_CONTEXT,MATCH_THRESHOLD,NON_MATCH_THRESHOLD,classifierConfig,classifierRevision} from './classification-config.mjs';
 const MAX_FRAME = 512 * 1024;
 const enc = new TextEncoder();
 const hex = data => Array.from(new Uint8Array(data), x => x.toString(16).padStart(2, '0')).join('');
@@ -70,13 +69,13 @@ function toBase64(bytes) {
 export function decide(result) {
   const p=result?.answers?.concert?.noul;
   if(typeof p!=='number'||!Number.isFinite(p)||p<0||p>1)return {decision:'failed',probability:null};
-  return {decision:p>=0.95?'concert':p<=0.05?'non_concert':'uncertain',probability:p};
+  return {decision:p>=MATCH_THRESHOLD?'concert':p<=NON_MATCH_THRESHOLD?'non_concert':'uncertain',probability:p};
 }
-async function classification(r,sha,cached,env,meta){
-  const scan=await scanResult(env,meta,sha,REVISION,r,cached);
-  return json(r.decision==='failed'&&!scan.scanComplete?503:200,{...r,frameSha256:sha,modelRevision:REVISION,cached,...scan});
+async function classification(r,sha,cached,env,meta,config,revision){
+  const scan=await scanResult(env,meta,sha,revision,r,cached);
+  return json(r.decision==='failed'&&!scan.scanComplete?503:200,{...r,frameSha256:sha,modelRevision:revision,targetLabel:config.label,cached,...scan});
 }
-async function classify(req,env,scanMode=false) {
+async function classify(req,env,scanMode,config,revision) {
   const meta=scanMode?scanHeaders(req):null;
   if(scanMode&&!meta)return json(400,{error:'invalid_scan_metadata',invalidFields:scanMetadataIssues(req)});
   if(!env.AI)return json(503,{error:'ai_not_configured'});
@@ -87,28 +86,28 @@ async function classify(req,env,scanMode=false) {
   try {bytes=await boundedBody(req,MAX_FRAME);}catch{return json(413,{error:'invalid_or_oversized_frame',maxBytes:MAX_FRAME});}
   if(!frameDimensions(bytes))return json(400,{error:'invalid_jpeg_or_dimensions'});
   const sha=await digest(bytes);
-  const prior=await env.DB.prepare(LOOKUP).bind(sha,REVISION).first();
-  if(prior)return classification(prior,sha,true,env,meta);
+  const prior=await env.DB.prepare(LOOKUP).bind(sha,revision).first();
+  if(prior)return classification(prior,sha,true,env,meta,config,revision);
   let claim;
-  try{claim=await env.DB.prepare(CLAIM_SQL).bind(sha,REVISION).first();}
+  try{claim=await env.DB.prepare(CLAIM_SQL).bind(sha,revision).first();}
   catch(e){if(String(e).includes('daily_ai_budget_exceeded'))return json(429,{error:'daily_ai_budget_exceeded'});throw e;}
   if(!claim) {
-    const concurrent=await env.DB.prepare(LOOKUP).bind(sha,REVISION).first();
-    return classification(concurrent||{decision:'pending',probability:null},sha,true,env,meta);
+    const concurrent=await env.DB.prepare(LOOKUP).bind(sha,revision).first();
+    return classification(concurrent||{decision:'pending',probability:null},sha,true,env,meta,config,revision);
   }
   // Only the explicitly supplied JPEG is passed to Workers AI. No image is stored in D1/R2.
   let result={decision:'failed',probability:null};
   try{
     const answer=await env.AI.run(MODEL,{
-      model:'clef-flash',
-      state:'A single preview frame from a personal phone video. Classify only the visible scene.',
+      model:MODEL_INPUT_NAME,
+      state:MODEL_CONTEXT,
       images:['data:image/jpeg;base64,'+toBase64(bytes)],
-      questions:{concert:{type:'noul',instructions:'Is this clearly a live music concert or festival performance, showing a performer, concert stage, stage lighting or a crowd watching a live performance? Answer no for everyday scenes, sports, ordinary parties, movies on screens or ambiguous scenes. Require clear visual evidence.'}}
+      questions:{concert:{type:'noul',instructions:config.instructions}}
     });
     result=decide(answer);
   }catch { /* Failed and pending claims are not retried automatically. */ }
-  await env.DB.prepare('UPDATE archive_ai_claims SET decision=?,probability=? WHERE frame_sha256=? AND model_revision=? AND decision=\'pending\'').bind(result.decision,result.probability,sha,REVISION).run();
-  return classification(result,sha,false,env,meta);
+  await env.DB.prepare('UPDATE archive_ai_claims SET decision=?,probability=? WHERE frame_sha256=? AND model_revision=? AND decision=\'pending\'').bind(result.decision,result.probability,sha,revision).run();
+  return classification(result,sha,false,env,meta,config,revision);
 }
 // Minimal bounded troubleshooting state: one row per authenticated API route.
 const SAFE_RESULTS=new Set([
@@ -140,9 +139,10 @@ export async function recordStage(db,path,response) {
   return response;
 }
 async function handleAuthorized(req,env,path) {
-  if(isUploadPath(path))return await uploadRoute(req,env,path,json,boundedBody,REVISION);
-  if(isScanPath(path))return await scanRoute(req,env,path,json,boundedBody);
-  if(['/api/classify','/api/scan/classify'].includes(path) && req.method==='POST')return await classify(req,env,path==='/api/scan/classify');
+  const config=classifierConfig(env),revision=await classifierRevision(config);
+  if(isUploadPath(path))return await uploadRoute(req,env,path,json,boundedBody,revision);
+  if(isScanPath(path))return await scanRoute(req,env,path,json,boundedBody,revision);
+  if(['/api/classify','/api/scan/classify'].includes(path) && req.method==='POST')return await classify(req,env,path==='/api/scan/classify',config,revision);
   if(path==='/api/archive/capacity' && req.method==='GET') {
     const c=await env.DB.prepare('SELECT * FROM archive_capacity').first();
     return json(200,{...c,remainingBytes:c.capacity_bytes-c.pilot_reserved_bytes-c.production_reserved_bytes});

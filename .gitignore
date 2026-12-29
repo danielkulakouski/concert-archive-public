@@ -19,3 +19,7 @@
 node_modules/
 .wrangler/
 __pycache__/
+
+# Explicitly allow only the two reviewed, credential-free distribution templates.
+!/shortcuts/Archive One Video (Fixed).shortcut
+!/shortcuts/Archive Videos (Fixed).shortcut

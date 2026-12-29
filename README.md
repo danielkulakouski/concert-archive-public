@@ -1,13 +1,13 @@
 # Concert Archive
 
-A self-hosted, private video archive designed to move concert recordings out of a phone's photo library without losing the originals or relying on an expensive media-streaming service.
+A self-hosted, private video archive designed to move selected recordings out of a phone's photo library without losing the originals or relying on an expensive media-streaming service. Concert recordings are the default use case; the visual matching criteria can be customized.
 
 The project combines iOS Shortcuts, Cloudflare Workers AI, private R2 object storage, D1, and a small authenticated web gallery. It stores original video bytes, not recompressed video.
 
 ## Features
 
 - Scan videos chronologically, classify a small JPEG preview, and cache the AI result by frame digest.
-- Archive only confident concert classifications; retain uncertain items for review.
+- Archive only confident matches to configurable visual criteria; retain uncertain items for review.
 - Upload directly to private R2 with a short-lived signed URL bound to the exact file size and MD5.
 - Verify stored size, checksum and retrievability, then independently verify a full downloaded copy against the original SHA-256.
 - Resume scanning from a server-side checkpoint.
@@ -42,7 +42,7 @@ The upload Worker and gallery Worker are separate. The gallery has no R2 signing
 - An iPhone with Shortcuts.
 - Node.js 24+ and Python 3 for local tests.
 
-This repository contains the Worker modules, schema migrations and tests. It does **not** include a ready-to-import iPhone shortcut, a live public demo, real media, private deployment records, or credentials. Provision your own Cloudflare resources and configure the Shortcuts locally.
+This repository contains Worker modules, schema migrations, tests, and two signed, credential-free iPhone Shortcut templates. It does **not** include a live public demo, real media, private deployment records, or credentials. Provision your own Cloudflare resources and configure the Shortcuts locally.
 
 ### 1. Provision resources
 
@@ -54,7 +54,7 @@ Create two separate module Workers. Upload the respective entrypoint and its sib
 
 | Worker | Entry module | Extra modules |
 | --- | --- | --- |
-| Archive | `src/index.mjs` | `archive.mjs`, `pilot.mjs`, `uploads.mjs`, `scan.mjs`, `r2-sign.mjs` |
+| Archive | `src/index.mjs` | `archive.mjs`, `classification-config.mjs`, `pilot.mjs`, `uploads.mjs`, `scan.mjs`, `r2-sign.mjs` |
 | Gallery | `src/gallery/index.mjs` | `access.mjs`, `organization.mjs`, `ui.mjs` |
 
 Use a supported Cloudflare Workers compatibility date. Bind the same D1 database and private R2 bucket to both as listed below. Use least-privilege deployment credentials and never put secrets in source, shell history, URLs, or logs.
@@ -71,6 +71,8 @@ Use a supported Cloudflare Workers compatibility date. Bind the same D1 database
 | PILOT_HOST | Variable | Exact archive Worker hostname, without scheme or slash |
 | PILOT_ENABLED | Variable | Keep as `false`; legacy pilot routes are disabled |
 | R2_ACCOUNT_ID | Variable | Your Cloudflare account ID |
+| ARCHIVE_MATCH_LABEL | Optional variable | Short human-readable label (default: concert) |
+| ARCHIVE_MATCH_INSTRUCTIONS | Optional variable | Visual yes/no question (default: concert criterion; max 1,000 characters) |
 | SHORTCUT_TOKEN | Secret | Strong independently generated bearer secret (at least 32 characters) |
 | R2_ACCESS_KEY_ID | Secret | The bucket-scoped R2 S3 access key |
 | R2_SECRET_ACCESS_KEY | Secret | The matching R2 S3 secret |
@@ -95,7 +97,18 @@ Configure a Cloudflare Access self-hosted application for the gallery hostname, 
 
 The phone communicates with the archive Worker using the shared bearer secret, stored locally in Shortcuts. Use the URL returned by the server for the direct upload/download; **never forward the bearer token to the signed R2 URL**.
 
-Build a helper shortcut that accepts one original Photos video, retrieves its original name and capture timestamp using ISO 8601 with timezone, generates a JPEG first-frame preview resized to 512 px, and calls the scan API. Keep the original asset untouched. Use the original video bytes for size, MD5, SHA-256, upload and recovery checks, not the JPEG.
+Import these two signed templates in order (open the GitHub file, download its raw bytes, then open it in Files on the iPhone):
+
+1. [Archive One Video (Fixed).shortcut](shortcuts/Archive%20One%20Video%20(Fixed).shortcut) — processes one Photos video, creates a preview, uploads a match and verifies recovery.
+2. [Archive Videos (Fixed).shortcut](shortcuts/Archive%20Videos%20(Fixed).shortcut) — retrieves the scan cursor, finds videos chronologically and runs the helper.
+
+In **both** imported shortcuts, replace the first Text action with your Archive Worker base URL (no trailing slash) and the second Text action with `Bearer YOUR_OWN_SHORTCUT_TOKEN`. Keep the `Bearer ` prefix. Never share or commit the configured shortcuts.
+
+In the one-video helper, open the **Format Date** action for Date Taken, select **Custom**, and enter `yyyy-MM-dd'T'HH:mm:ssXXX`. This explicit timezone format avoids an iOS date-format compatibility issue in the signed template. For the temporary Save File action, choose a dedicated folder on your iPhone (for example, On My iPhone/ConcertArchiveTemp); do not choose a folder containing other files. Review the workflow before granting access.
+
+In the batch shortcut, reselect the imported helper in the **Run Shortcut** action and confirm its input is **Repeat Item**. The template uses a one-video limit for a safe first run. Increase it gradually once verified. If iOS blocks a larger batch from being passed to a shortcut, enable large-data sharing under the Shortcuts advanced settings only after inspecting both workflows.
+
+The helper accepts one original Photos video, retrieves its original name and capture timestamp using ISO 8601 with timezone, generates a JPEG first-frame preview resized to 512 px, and calls the scan API. Keep the original asset untouched. Use the original video bytes for size, MD5, SHA-256, upload and recovery checks, not the JPEG. The distributed binaries are previously signed, sanitized templates; they have not been re-signed with real credentials.
 
 | Endpoint | Method | Purpose |
 | --- | --- | --- |
@@ -128,6 +141,23 @@ WHERE id=1;
 ```
 
 Keep the 100 GB cap or reduce it to your desired budget. Test one file end to end and open the recovered video before trusting the workflow.
+
+## Customize what gets archived
+
+The AI receives **one still preview frame** and a yes/no visual question. The default asks whether there is clear evidence of a live music concert or festival performance. It does not examine the full video, listen to the audio, or reliably identify a particular person.
+
+Change `MATCH_INSTRUCTIONS` and `MATCH_LABEL` in [`src/classification-config.mjs`](src/classification-config.mjs), or set the optional plain-text Archive Worker variables `ARCHIVE_MATCH_INSTRUCTIONS` and `ARCHIVE_MATCH_LABEL` in Cloudflare without editing the source. For example, to archive instrument-practice recordings:
+
+```text
+ARCHIVE_MATCH_LABEL=instrument practice
+ARCHIVE_MATCH_INSTRUCTIONS=Is a person clearly playing a musical instrument, with visible hands making contact with the instrument in a plausible playing posture? Answer no for unattended instruments, people merely holding instruments, concerts viewed on a screen, or ambiguous scenes. Require clear visual evidence.
+```
+
+The label is metadata, not an extra AI instruction; the question determines what the classifier looks for. Scores at or above 0.95 count as a match, at or below 0.05 count as a non-match, and everything between is uncertain. These are conservative model-score cutoffs, not a guarantee of accuracy. Try representative positive and negative examples before processing a large library.
+
+No changes to the phone shortcuts are needed for a different visual criterion. For backward compatibility, the API and database still use the decision names `concert` (match) and `non_concert` (non-match). Responses include `targetLabel` and `modelRevision`. The gallery retains concert-oriented names; folders, tags and names work for any archived recording.
+
+The model, question, label, context and thresholds are hashed into a classifier revision. Modifying them starts a fresh scan checkpoint and does not reuse older classifications or upload evidence from another criterion. Previously stored videos remain in the archive, and full-video SHA-256 deduplication prevents another copy of identical verified media. Daily request/AI limits, upload quotas and storage capacity still apply across all revisions. Apply migration 0011 before deploying the new code; the new revision scheme also starts a fresh scan on installations upgraded from the earlier release.
 
 ## Cost and safety
 

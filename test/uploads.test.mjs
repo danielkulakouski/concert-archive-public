@@ -6,13 +6,15 @@ import {createHmac,createHash} from 'node:crypto';
 import archive from '../src/archive.mjs';
 import {parseUpload} from '../src/uploads.mjs';
 import {signArchive} from '../src/r2-sign.mjs';
+import {classifierRevision} from '../src/classification-config.mjs';
+const REVISION=await classifierRevision();
 const SHA='a'.repeat(64), MD5='b'.repeat(32), FRAME='c'.repeat(64), NON='d'.repeat(64);
 const HOST='archive.test', TOKEN='Y'.repeat(40), input={sha256:SHA,md5:MD5,frameSha256:FRAME,size:'300000000',name:'IMG_1234.MOV'};
 function fixture(){
   const db=new DatabaseSync(':memory:');
   for(const name of ['0001_pilot.sql','0002_local_pilot.sql','0003_archive_controls.sql','0004_api_limits.sql','0005_upload_evidence.sql','0006_recovery.sql','0007_scan_progress.sql','0008_stage_status.sql','0009_gallery_organization.sql']) db.exec(readFileSync(new URL('../migrations/'+name,import.meta.url),'utf8'));
   db.exec("UPDATE archive_controls SET ai_enabled=1, uploads_enabled=1, upload_daily_requests=3, upload_daily_bytes=2000000000;");
-  db.prepare("INSERT INTO archive_ai_claims(frame_sha256,model_revision,decision,probability) VALUES(?,'clef-flash-concert-v1','concert',0.98),(?,'clef-flash-concert-v1','non_concert',0.01)").run(FRAME,NON);
+  db.prepare("INSERT INTO archive_ai_claims(frame_sha256,model_revision,decision,probability) VALUES(?,?,'concert',0.98),(?,?,'non_concert',0.01)").run(FRAME,REVISION,NON,REVISION);
   const d1={prepare(sql){let params=[];return {bind(...v){params=v;return this;},first(){return db.prepare(sql).get(...params)||null;},run(){return db.prepare(sql).run(...params);},execute(){const stmt=db.prepare(sql);if(/RETURNING/i.test(sql))return {results:stmt.all(...params)};return {meta:{changes:stmt.run(...params).changes},results:[]};}};},async batch(stmts){db.exec('BEGIN IMMEDIATE');try{const results=stmts.map(s=>s.execute());db.exec('COMMIT');return results;}catch(e){db.exec('ROLLBACK');throw e;}}};
   let object=null;const reads=[];
   const env={DB:d1,PILOT_HOST:HOST,SHORTCUT_TOKEN:TOKEN,R2_ACCOUNT_ID:'1'.repeat(32),R2_ACCESS_KEY_ID:'example-test-id',R2_SECRET_ACCESS_KEY:'example-test-secret',ARCHIVE:{
@@ -123,4 +125,14 @@ test('preserve phone calendar date before UTC conversion and keep user override'
   assert.equal(r.status,200);
   assert.equal(f.db.prepare('SELECT override_day FROM archive_gallery_info WHERE sha256=?').get(SHA).override_day,'2025-07-04');
   assert.equal(rowCount(f,'archive_upload_attempts'),1);
+});
+
+test('changing matching criteria cannot use old positive evidence to reserve storage',async()=>{
+  const f=fixture();
+  f.env.ARCHIVE_MATCH_INSTRUCTIONS='Is a person clearly playing a musical instrument?';
+  const r=await f.request('init');
+  assert.equal(r.status,403);
+  assert.equal((await r.json()).error,'concert_evidence_required');
+  assert.equal(rowCount(f,'archive_media'),0);
+  assert.equal(rowCount(f,'archive_upload_attempts'),0);
 });

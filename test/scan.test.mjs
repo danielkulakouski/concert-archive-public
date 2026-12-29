@@ -7,7 +7,7 @@ const jpeg=Uint8Array.from([255,216,255,192,0,11,8,0,16,0,16,1,1,17,0,255,217]),
 const old='2020-01-01T00:00:00Z',later='2020-01-01T00:01:00Z',sha='a'.repeat(64),md5='b'.repeat(32);
 function fixture(){
  const db=new DatabaseSync(':memory:');
- for(const name of ['0001_pilot.sql','0002_local_pilot.sql','0003_archive_controls.sql','0004_api_limits.sql','0005_upload_evidence.sql','0006_recovery.sql','0007_scan_progress.sql']) db.exec(readFileSync(new URL('../migrations/'+name,import.meta.url),'utf8'));
+ for(const name of ['0001_pilot.sql','0002_local_pilot.sql','0003_archive_controls.sql','0004_api_limits.sql','0005_upload_evidence.sql','0006_recovery.sql','0007_scan_progress.sql','0011_classifier_progress_index.sql']) db.exec(readFileSync(new URL('../migrations/'+name,import.meta.url),'utf8'));
  db.exec('UPDATE archive_controls SET ai_enabled=1,uploads_enabled=1');
  const d1={prepare(sql){let p=[];return {bind(...v){p=v;return this;},first(){return db.prepare(sql).get(...p)||null;},run(){return db.prepare(sql).run(...p);}};}};
  let calls=0,p=.98;
@@ -42,4 +42,25 @@ test('invalid dates cannot advance; oversized review must be greater than limit'
  const done=await (await f.complete({sourceKey:b.sourceKey,outcome:'oversized',size:'6000000000'})).json();
  assert.equal(done.scanOutcome,'oversized');assert.equal(done.deleteAllowed,false);
  const next=await (await f.next()).json();assert.equal(next.review,1);
+});
+
+test('changing criteria resets only the matching scan checkpoint and rejects stale completion',async()=>{
+ const f=fixture();f.prob(.01);
+ const before=await (await f.classify()).json();
+ assert.equal((await (await f.next()).json()).completed,1);
+ f.prob(.98);
+ const other=jpeg.slice();other[13]=18;
+ const pending=await (await f.classify(later,'another-video',other)).json();
+ assert.equal(pending.scanComplete,false);
+ f.env.ARCHIVE_MATCH_INSTRUCTIONS='Is someone clearly playing a musical instrument?';
+ const next=await (await f.next()).json();
+ assert.equal(next.completed,0);assert.equal(next.pending,0);
+ assert.equal(next.startDate,'1970-01-01T00:00:00.000Z');
+ assert.equal((await f.complete({sourceKey:pending.sourceKey,outcome:'oversized',size:6000000000})).status,404);
+ const after=await (await f.classify()).json();
+ assert.notEqual(after.modelRevision,before.modelRevision);
+ assert.notEqual(after.sourceKey,before.sourceKey);
+ assert.equal(after.cached,false);assert.equal(f.calls(),3);
+ // Both revisions still consume the account's shared daily AI allowance.
+ assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM archive_ai_claims').get().n,3);
 });
