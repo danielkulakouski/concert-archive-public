@@ -1,0 +1,70 @@
+const shaValid=s=>typeof s==='string'&&/^[a-f0-9]{64}$/.test(s);
+const DATE_FORMAT=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/;
+const enc=new TextEncoder();
+const hex=bytes=>Array.from(new Uint8Array(bytes),x=>x.toString(16).padStart(2,'0')).join('');
+export function scanMetadataIssues(req,now=Date.now()) {
+  const recordedAt=req.headers.get('x-archive-recorded-at'),sourceName=req.headers.get('x-archive-source-name');
+  const stamp=Date.parse(recordedAt);
+  const issues=[];
+  if(!recordedAt||!DATE_FORMAT.test(recordedAt)||!Number.isFinite(stamp)||stamp<Date.UTC(1970,0,1)||stamp>now+86400000)issues.push('recordedAt');
+  if(!sourceName||sourceName.length>255||/[\x00-\x1f\x7f]/.test(sourceName))issues.push('sourceName');
+  return issues;
+}
+export function scanHeaders(req,now=Date.now()) {
+  if(scanMetadataIssues(req,now).length)return null;
+  return {recordedAt:new Date(req.headers.get('x-archive-recorded-at')).toISOString(),sourceName:req.headers.get('x-archive-source-name')};
+}
+export async function scanSourceKey(meta,frameSha,revision) {
+  // Name is used only to derive the key. No original source name or preview bytes
+  // are retained for non-concert videos. This is a scan identifier, NOT proof of file identity.
+  return hex(await crypto.subtle.digest('SHA-256',enc.encode(JSON.stringify([meta.recordedAt,meta.sourceName,frameSha,revision]))));
+}
+export const readScan=(db,key)=>db.prepare('SELECT outcome,recorded_at,media_sha256 FROM archive_scan_items WHERE source_key=?').bind(key).first();
+export async function scanResult(env,meta,frameSha,revision,r,cached) {
+  if(!meta)return {};
+  const sourceKey=await scanSourceKey(meta,frameSha,revision);
+  let item=await readScan(env.DB,sourceKey);
+  if(!item&&['concert','non_concert','uncertain','failed'].includes(r.decision)){
+    const outcome=r.decision==='concert'?'pending':r.decision;
+    await env.DB.prepare(`INSERT INTO archive_scan_items(source_key,recorded_at,frame_sha256,model_revision,outcome,completed_at)
+      VALUES(?,?,?,?,?,CASE WHEN ?='pending' THEN NULL ELSE unixepoch() END)
+      ON CONFLICT(source_key) DO NOTHING`).bind(sourceKey,meta.recordedAt,frameSha,revision,outcome,outcome).run();
+    item=await readScan(env.DB,sourceKey);
+  }
+  return {sourceKey,recordedAt:meta.recordedAt,scanOutcome:item?.outcome||'pending',scanComplete:!!item&&item.outcome!=='pending'};
+}
+export const isScanPath=p=>p==='/api/scan/next'||p==='/api/scan/complete';
+export async function scanRoute(req,env,path,json,boundedBody) {
+  if(path==='/api/scan/next'&&req.method==='GET'){
+    const p=await env.DB.prepare(`SELECT MAX(CASE WHEN outcome<>'pending' THEN recorded_at END) AS last_completed_at,
+      COALESCE(SUM(outcome<>'pending'),0) AS completed,
+      COALESCE(SUM(outcome='archived'),0) AS archived,
+      COALESCE(SUM(outcome IN ('uncertain','failed','oversized')),0) AS review,
+      COALESCE(SUM(outcome='pending'),0) AS pending, MIN(CASE WHEN outcome='pending' THEN recorded_at END) AS earliest_pending_at FROM archive_scan_items`).first();
+    const anchor=p.last_completed_at?Math.min(Date.parse(p.last_completed_at),p.earliest_pending_at?Date.parse(p.earliest_pending_at):Infinity):0;
+    const date=Math.max(0,anchor-5000);
+    // Never use a scan checkpoint as a deletion authorization. It can skip old imports.
+    return json(200,{startDate:new Date(date).toISOString(),lastCompletedAt:p.last_completed_at,completed:p.completed,archived:p.archived,review:p.review,pending:p.pending,batchLimit:60});
+  }
+  if(path!=='/api/scan/complete'||req.method!=='POST')return json(405,{error:'method_not_allowed'});
+  if(req.headers.get('content-type')?.split(';')[0].trim().toLowerCase()!=='application/json')return json(415,{error:'json_required'});
+  let b;try{b=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(await boundedBody(req,4096)));}catch{return json(400,{error:'invalid_body'});}
+  const key=b?.sourceKey;
+  if(!shaValid(key))return json(400,{error:'invalid_source_key'});
+  const item=await readScan(env.DB,key);
+  if(!item)return json(404,{error:'scan_item_not_found'});
+  if(item.outcome!=='pending')return json(200,{scanComplete:true,scanOutcome:item.outcome,sourceKey:key,alreadyComplete:true});
+  if(b.outcome==='oversized'){
+    const size=Number(b.size);
+    if(!['string','number'].includes(typeof b.size)||!Number.isSafeInteger(size)||size<=5000000000)return json(400,{error:'not_oversized'});
+    await env.DB.prepare("UPDATE archive_scan_items SET outcome='oversized',completed_at=unixepoch() WHERE source_key=? AND outcome='pending'").bind(key).run();
+  }else {
+    if(!shaValid(b.sha256))return json(400,{error:'invalid_sha256'});
+    // Require actual recovery evidence, not an arbitrary client 'success' field.
+    const proof=await env.DB.prepare("SELECT m.sha256 FROM archive_media m WHERE m.sha256=? AND m.state IN ('md5_verified','sha256_verified') AND EXISTS(SELECT 1 FROM archive_recovery_receipts WHERE sha256=m.sha256)").bind(b.sha256).first();
+    if(!proof)return json(409,{error:'recovery_confirmation_required'});
+    await env.DB.prepare("UPDATE archive_scan_items SET outcome='archived',media_sha256=?,completed_at=unixepoch() WHERE source_key=? AND outcome='pending'").bind(b.sha256,key).run();
+  }
+  const done=await readScan(env.DB,key);
+  return json(200,{sourceKey:key,scanComplete:done.outcome!=='pending',scanOutcome:done.outcome});
+}

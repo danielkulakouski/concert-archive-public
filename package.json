@@ -1,0 +1,10 @@
+{
+  "name": "concert-archive",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "description": "A private, self-hosted concert video archive for iPhone Shortcuts and Cloudflare.",
+  "engines": {"node": ">=24"},
+  "scripts": {"test": "node --test test/*.test.mjs", "test:quotas": "python3 test/production_quota.py"}
+}
