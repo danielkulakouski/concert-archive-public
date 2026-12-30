@@ -5,7 +5,7 @@ const MAX_BYTES=5000000000;
 const digestInput=(s,n)=>typeof s==='string'&&new RegExp('^[a-fA-F0-9]{'+n+'}$').test(s)?s.toLowerCase():null;
 const readRow=(db,sha)=>db.prepare('SELECT sha256,md5,size,state,filename,recorded_at,mime FROM archive_media WHERE sha256=?').bind(sha).first();
 const DL_SQL=`INSERT INTO archive_download_requests(utc_day,count) VALUES(date('now'),1)
-ON CONFLICT(utc_day) DO UPDATE SET count=count+1 WHERE count<10 RETURNING count`;
+ON CONFLICT(utc_day) DO UPDATE SET count=count+1 WHERE count<30 RETURNING count`;
 // D1 batch makes reservation, classification evidence, and counted upload attempt atomic.
 export const MEDIA_SQL=`INSERT INTO archive_media(sha256,md5,size,filename,recorded_at,mime)
 VALUES(?,?,?,?,?,?) ON CONFLICT(sha256) DO NOTHING`;

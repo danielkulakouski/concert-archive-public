@@ -9,7 +9,7 @@ const json = (status, value) => Response.json({...value, deleteAllowed:false}, {
   status, headers:{'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'}
 });
 export const LIMIT_SQL = `INSERT INTO archive_api_requests(utc_day,count) VALUES(date('now'),1)
-ON CONFLICT(utc_day) DO UPDATE SET count=count+1 WHERE count<500 RETURNING count`;
+ON CONFLICT(utc_day) DO UPDATE SET count=count+1 WHERE count<1500 RETURNING count`;
 export const CLAIM_SQL = `INSERT INTO archive_ai_claims(frame_sha256,model_revision)
 VALUES(?,?) ON CONFLICT(frame_sha256,model_revision) DO NOTHING RETURNING decision`;
 const LOOKUP = 'SELECT decision,probability FROM archive_ai_claims WHERE frame_sha256=? AND model_revision=?';

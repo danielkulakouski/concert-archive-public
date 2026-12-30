@@ -41,3 +41,25 @@ assert c.execute("SELECT SUM(reserved_neurons) FROM archive_ai_claims").fetchone
 c.commit()
 print('Production control tests: disabled switches, concurrent capacity, pilot accounting, immutability, retry/AI limits passed.')
 
+
+# Exercise an upgrade with existing usage and the real Worker counter statements.
+import re
+db = sqlite3.connect(':memory:')
+for migration in sorted((root/'migrations').glob('*.sql')):
+    if migration.name.startswith('0012'):
+        for table, old in [('archive_api_requests',500),('archive_download_requests',10)]:
+            db.execute(f"INSERT INTO {table} VALUES(date('now'),?)",(old,))
+    db.executescript(migration.read_text())
+for file, name, old, limit in [('archive','LIMIT_SQL',500,1500),('uploads','DL_SQL',10,30)]:
+    source = (root/f'src/{file}.mjs').read_text()
+    query = re.search(name+r'\s*=\s*`([^`]+)`',source)[1]
+    for expected in range(old+1,limit+1):
+        assert db.execute(query).fetchone()==(expected,)
+    assert db.execute(query).fetchone() is None
+fails(lambda:db.execute(ai_sql,('a'*64,)),'ai_disabled')
+db.execute('UPDATE archive_controls SET ai_enabled=1,ai_daily_neurons=5000 WHERE id=1')
+for i in range(250):
+    db.execute(ai_sql,(f'{i:064x}',))
+fails(lambda:db.execute(ai_sql,('f'*64,)),'daily_ai_budget_exceeded')
+db.execute(ai_sql.replace('INSERT INTO','INSERT OR IGNORE INTO'),('0'*64,))
+print('Daily limit upgrade and boundaries passed')

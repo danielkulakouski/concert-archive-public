@@ -11,7 +11,7 @@ function fixture() {
   }},DB:{prepare(sql){
     let args=[];
     const stmt={bind(...values){args=values;return stmt;},async first(){
-      if(sql.includes('archive_api_requests')){requests++;return requests<=500?{count:requests}:null;}
+      if(sql.includes('archive_api_requests')){requests++;return requests<=1500?{count:requests}:null;}
       if(sql.startsWith('SELECT ai_enabled'))return {ai_enabled:1};
       if(sql.startsWith('SELECT decision'))return claims.get(args[0]+':'+args[1])||null;
       if(sql.startsWith('INSERT INTO archive_ai_claims')){if(claims.has(args[0]+':'+args[1]))return null;claims.set(args[0]+':'+args[1],{decision:'pending',probability:null});return {decision:'pending'};}

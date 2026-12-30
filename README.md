@@ -104,7 +104,11 @@ Import these two signed templates in order (open the GitHub file, download its r
 
 In **both** imported shortcuts, replace the first Text action with your Archive Worker base URL (no trailing slash) and the second Text action with `Bearer YOUR_OWN_SHORTCUT_TOKEN`. Keep the `Bearer ` prefix. Never share or commit the configured shortcuts.
 
-In the one-video helper, open the **Format Date** action for Date Taken, select **Custom**, and enter `yyyy-MM-dd'T'HH:mm:ssXXX`. This explicit timezone format avoids an iOS date-format compatibility issue in the signed template. For the temporary Save File action, choose a dedicated folder on your iPhone (for example, On My iPhone/ConcertArchiveTemp); do not choose a folder containing other files. Review the workflow before granting access.
+The helper reads the video directly from Photos. It does not save a temporary copy in Files. The custom Date Taken format is already set to `yyyy-MM-dd'T'HH:mm:ssXXX`.
+
+**Photos deletion is off by default.** Leave the third Text action (`DELETE_AFTER_VERIFICATION`) at `OFF` for testing. Verify a downloaded copy and keep an independent backup. To opt in, check that **Delete Photos** targets only `OriginalPhoto`. If the input appears blank, select that variable manually. Then set the third Text action to `ON`. Deletion syncs across iCloud Photos devices. The helper never empties Recently Deleted.
+
+Previously archived matches can go through a fresh download and hash comparison. Each recovery request counts toward the daily limit, even for a previously verified file. Gallery playback uses a separate counter. A `DONE` result alone does not prove that Photos deleted anything.
 
 In the batch shortcut, reselect the imported helper in the **Run Shortcut** action and confirm its input is **Repeat Item**. The template uses a one-video limit for a safe first run. Increase it gradually once verified. If iOS blocks a larger batch from being passed to a shortcut, enable large-data sharing under the Shortcuts advanced settings only after inspecting both workflows.
 
@@ -125,18 +129,18 @@ Metadata for scan classification: `Content-Type: image/jpeg`, `X-Archive-Recorde
 
 The upload-init JSON body contains `sha256`, `md5`, `size`, `name`, `recordedAt`, and `frameSha256`. Only perform the PUT for `status: upload_ready`, with the supplied content length, content MD5 and `If-None-Match: *` headers. Poll status by SHA-256. For an already-verified object, skip upload and check its recovery receipt.
 
-Download the entire original from the signed recovery URL, hash the exact saved bytes, compare the digest to the original, and POST `sha256`, `recoveredSha256`, `recoveryId` to confirm. Then POST `sourceKey` and `sha256` to complete the scan. Non-concert and uncertain classifications are checkpointed automatically; uncertain items should be reviewed manually. Stop on any unexpected response.
+Download the entire original from the signed recovery URL, hash the downloaded bytes, compare the digest to the original, and POST `sha256`, `recoveredSha256`, `recoveryId` to confirm. Then POST `sourceKey` and `sha256` to complete the scan. Non-concert and uncertain classifications are checkpointed automatically; uncertain items should be reviewed manually. Stop on any unexpected response.
 
 A wrapper shortcut fetches the next cursor, finds Photos videos newer than that timestamp sorted oldest first, repeats the helper one video at a time, and stops on an unfinished item. Use small batches initially. The date cursor has a five-second overlap with deduplication; it is not a guarantee of coverage for older imports, duplicate capture timestamps, or arbitrarily reordered assets. Do not use a scan checkpoint as authorization to delete anything.
 
-When configuration and access checks are complete, enable the trial with an intentional administrative D1 update:
+When configuration and access checks are complete, optionally apply the following D1 profile to enable processing. This sets 250 new previews, 10 upload attempts and 5 GB of attempted uploads per UTC day:
 
 ```sql
 UPDATE archive_controls
 SET uploads_enabled=1, ai_enabled=1,
-    ai_daily_neurons=1000,
-    upload_daily_requests=3,
-    upload_daily_bytes=2000000000
+    ai_daily_neurons=5000,
+    upload_daily_requests=10,
+    upload_daily_bytes=5000000000
 WHERE id=1;
 ```
 
@@ -162,7 +166,9 @@ The model, question, label, context and thresholds are hashed into a classifier 
 ## Cost and safety
 
 - R2 Standard storage and operation quotas are account-wide. Internet egress is free, but storage above the free tier and excess operations may be billed.
-- AI reserves a conservative allowance of 100 neurons per new preview, with an application limit of 10 new previews per day by default (up to 50). Account-wide Workers AI limits are separate.
+- Apply migration 0012 once before deploying the updated archive Worker. Pause archive writes during migration. It preserves counters and existing settings. Skip it on databases already upgraded to these limits.
+- The archive allows 1,500 authenticated API requests and 30 recovery download requests per UTC day. A recovery downloads the archived original to verify its SHA-256 before optional deletion.
+- Each new preview counts as 20 estimated neurons. The default budget of 1,000 permits 50 previews once enabled. The maximum of 5,000 permits 250. This estimate is separate from actual Cloudflare billing. The legacy reserved_neurons column still stores 100 and is ignored by the new trigger. To retain the earlier preview count, divide the existing AI budget by five before resuming scans.
 - Daily upload attempt, byte, authenticated API, gallery and recovery-download limits are enforced server-side. Daily counters reset at midnight UTC. The total reservation cap does not reset.
 - Signed URLs expire and are scoped to a content-addressed object; upload requests cannot overwrite an existing object.
 - No API grants permission to delete source videos. An automated client recovery receipt is evidence supplied by the client, not a server-computed full-file SHA-256.
