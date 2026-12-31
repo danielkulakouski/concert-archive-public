@@ -45,7 +45,7 @@ test('all gallery UI strings escaped; no autoplay or preloaded media on list',()
 });
 test('authenticated list and stream; private date, folder and tag editing without media writes',async()=>{
  const db=new DatabaseSync(':memory:');
- for(const name of ['0001_pilot.sql','0002_local_pilot.sql','0003_archive_controls.sql','0004_api_limits.sql','0005_upload_evidence.sql','0006_recovery.sql','0007_scan_progress.sql','0008_stage_status.sql','0009_gallery_organization.sql','0010_gallery_video_names.sql'])db.exec(readFileSync(new URL('../migrations/'+name,import.meta.url),'utf8'));
+ for(const name of ['0001_pilot.sql','0002_local_pilot.sql','0003_archive_controls.sql','0004_api_limits.sql','0005_upload_evidence.sql','0006_recovery.sql','0007_scan_progress.sql','0008_stage_status.sql','0009_gallery_organization.sql','0010_gallery_video_names.sql','0014_gallery_thumbnails.sql'])db.exec(readFileSync(new URL('../migrations/'+name,import.meta.url),'utf8'));
  db.exec("UPDATE archive_controls SET uploads_enabled=1");
  db.prepare("INSERT INTO archive_media(sha256,md5,size,filename,recorded_at,mime,state) VALUES(?,?,?,?,?,?,?)").run(sha,md5,100,'IMG_1234','','video/quicktime','md5_verified');
  const d1={prepare(sql){let params=[];return {bind(...p){params=p;return this;},first(){return db.prepare(sql).get(...params)||null;},all(){return {results:db.prepare(sql).all(...params)};},run(){return db.prepare(sql).run(...params);}};},async batch(stmts){return stmts.map(s=>s.all());}};
@@ -56,6 +56,14 @@ test('authenticated list and stream; private date, folder and tag editing withou
  try {
  let r=await gallery.fetch(req('/'),live);assert.equal(r.status,200);assert.equal(r.headers.get('referrer-policy'),'same-origin');assert.match(await r.text(),/IMG_1234/);
  r=await gallery.fetch(req('/?q=IMG_1234'),live);assert.equal(r.status,200);assert.match(await r.text(),/IMG_1234/);
+ const thumb=(origin='https://'+host,data=[255,216,255,1,255,217])=>gallery.fetch(new Request('https://'+host+'/thumbnail/'+sha,{method:'POST',headers:{'Cf-Access-Jwt-Assertion':token(),'Content-Type':'image/jpeg','Content-Length':String(data.length),Origin:origin},body:Uint8Array.from(data)}),live);
+ assert.equal((await thumb('https://other.test')).status,403);
+ assert.equal((await thumb(undefined,[0,0,0,0,0,0])).status,400);
+ assert.equal((await thumb()).status,204);
+ const cached=await (await gallery.fetch(req('/'),live)).text();
+ assert.match(cached,/data:image\/jpeg;base64,/);
+ assert.ok(!cached.includes('data-frame=')&&!cached.includes('<script>'));
+ assert.equal(reads.length,0);
  r=await gallery.fetch(req('/video/'+sha,token(),{Range:'bytes=0-1'}),live);assert.equal(r.status,206);assert.equal(r.headers.get('content-range'),'bytes 0-1/100');assert.equal((await r.arrayBuffer()).byteLength,2);
  assert.equal(r.headers.get('cache-control'),'private, no-store');assert.equal(r.headers.get('referrer-policy'),'no-referrer');assert.equal(reads[0].onlyIf.etagMatches,md5);
  r=await gallery.fetch(req('/download/'+sha),live);assert.equal(r.status,200);assert.match(r.headers.get('content-disposition'),/IMG_1234.mov/);

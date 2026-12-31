@@ -3,7 +3,7 @@ import {listPage,watchPage,errorPage} from './ui.mjs';
 import {validDay,validFolder,sameOriginForm,readForm,folderList,folderById,saveFolder,saveVideoInfo} from './organization.mjs';
 const LIMIT=`INSERT INTO archive_gallery_requests(utc_day,count) VALUES(date('now'),1)
 ON CONFLICT(utc_day) DO UPDATE SET count=count+1 WHERE count<600 RETURNING count`;
-const HEADERS={'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','X-Frame-Options':'DENY','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; media-src 'self'; script-src 'sha256-7vd5PRRcyDKE/MYcg46ByfnzX5+tHgDbALylIgsZJbc='; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"};
+const HEADERS={'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','X-Frame-Options':'DENY','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; media-src 'self'; img-src data:; connect-src 'self'; script-src 'sha256-FgXqlzMui+AnuSWJYO9hLrvJ8dYa5/TSDwBREDRTVdc='; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"};
 const response=(body,status=200,headers={})=>new Response(body,{status,headers:{...HEADERS,...headers}});
 // HTML form POSTs need the same-origin Origin header. no-referrer forces Origin:null.
 // Same-origin still suppresses referrers to external destinations. Media stays no-referrer.
@@ -84,7 +84,8 @@ async function browse(req,env,url){
    env.DB.prepare("SELECT COUNT(*) AS n FROM archive_gallery_display WHERE folder_id IS NULL")]);
   groups=r[0].results;more=groups.length>40;groups=groups.slice(0,40);unfiled=r[1].results[0].n;
  }else{
-  const r=await env.DB.prepare(rowSelect+' WHERE '+clause+" ORDER BY capture_day DESC,COALESCE(julianday(recorded_at),julianday(created_at,'unixepoch')) DESC,sha256 LIMIT 41 OFFSET ?").bind(...args,(page-1)*40).all();
+  const listing='SELECT v.*, (SELECT jpeg_base64 FROM archive_thumbnails t WHERE t.sha256=v.sha256) AS thumbnail FROM archive_gallery_display v';
+  const r=await env.DB.prepare(listing+' WHERE '+clause+" ORDER BY capture_day DESC,COALESCE(julianday(recorded_at),julianday(created_at,'unixepoch')) DESC,sha256 LIMIT 41 OFFSET ?").bind(...args,(page-1)*40).all();
   rows=r.results;more=rows.length>40;rows=rows.slice(0,40);
   if(view==='folder')folder=await folderById(env.DB,id);
   if(view==='day'&&day!=='unknown')autoFolder=await env.DB.prepare('SELECT id,name,artist,auto_day FROM archive_concert_folders WHERE auto_day=?').bind(day).first();
@@ -98,6 +99,23 @@ export default {async fetch(req,env){
  const isPost=req.method==='POST';
  if(!['GET','HEAD','POST'].includes(req.method))return response('Method not allowed',405);
  if(!env.DB||!env.ARCHIVE)return response('Not available',503);
+ const thumbnail=/^\/thumbnail\/([a-f0-9]{64})$/.exec(url.pathname);
+ if(thumbnail&&isPost&&!url.search){
+  if(req.headers.get('origin')!==url.origin||req.headers.get('content-type')!=='image/jpeg'||
+     (req.headers.has('sec-fetch-site')&&req.headers.get('sec-fetch-site')!=='same-origin'))return deny();
+  const length=Number(req.headers.get('content-length'));
+  if(!Number.isInteger(length)||length<6||length>24576)return response(null,413);
+  try{
+   if(!await env.DB.prepare(LIMIT).first())return response(null,429);
+   const bytes=new Uint8Array(await req.arrayBuffer());
+   if(bytes.length!==length||bytes[0]!==255||bytes[1]!==216||bytes[2]!==255||
+      bytes.at(-2)!==255||bytes.at(-1)!==217)return response(null,400);
+   if(!await rowByKey(env.DB,thumbnail[1]))return response(null,404);
+   await env.DB.prepare('INSERT OR IGNORE INTO archive_thumbnails(sha256,jpeg_base64) VALUES(?,?)')
+     .bind(thumbnail[1],btoa(String.fromCharCode(...bytes))).run();
+   return response(null,204);
+  }catch{return response(null,503);}
+ }
  const folderRoute=/^\/organize\/folder(?:\/([a-f0-9-]{36}))?$/.exec(url.pathname);
  const infoRoute=/^\/organize\/video\/([a-f0-9]{64})$/.exec(url.pathname);
  if(isPost&&(!folderRoute&&!infoRoute||url.search))return response('Method not allowed',405);

@@ -1,0 +1,4 @@
+CREATE TABLE IF NOT EXISTS archive_thumbnails (
+ sha256 TEXT PRIMARY KEY REFERENCES archive_media(sha256) ON DELETE CASCADE,
+ jpeg_base64 TEXT NOT NULL CHECK(length(jpeg_base64) BETWEEN 8 AND 32768)
+);
