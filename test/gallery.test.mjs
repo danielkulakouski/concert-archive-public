@@ -69,6 +69,7 @@ test('authenticated list and stream; private date, folder and tag editing withou
  r=await gallery.fetch(req('/download/'+sha),live);assert.equal(r.status,200);assert.match(r.headers.get('content-disposition'),/IMG_1234.mov/);
  assert.equal((await gallery.fetch(req('/video/'+sha,token(),{},'DELETE'),live)).status,405);
  // Cross-origin and unauthenticated mutations are blocked before writing.
+ 
  const fields={name:'<West> Tour',artist:'Example Artist',auto_day:'2025-07-05'};
  assert.equal((await post('/organize/folder',fields,'https://other.test')).status,403);
  assert.equal((await post('/organize/folder',fields,'null')).status,403);
@@ -114,4 +115,15 @@ test('authenticated list and stream; private date, folder and tag editing withou
  assert.equal(db.prepare('SELECT COUNT(*) n FROM archive_media').get().n,2);
 
  }finally{globalThis.fetch=old;}
+});
+test('compact cards and consistent concert controls',()=>{
+ const cap={capacity_bytes:1e11,pilot_reserved_bytes:0,production_reserved_bytes:0};
+ const list=o=>listPage([{filename:'My video',artist:'Band',sha256:sha,size:100,recovery_method:'shortcut_download'}],cap,1,'',1,false,o);
+ assert.doesNotMatch(list({}),/Recovery confirmed/);
+ assert.match(list({}),/class="filesize"/);
+ for(const o of [{view:'concerts'},{view:'folder',folder:{name:'Existing',artist:'Band',id:'test'}},{view:'day',day:'2025-01-01'}]){
+  assert.doesNotMatch(list(o),/name="name"|＋|Unfiled videos/);
+  assert.match(list(o),/name="artist"/);
+ }
+ assert.match(list({view:'concerts',unfiled:1}),/Unfiled videos/);
 });

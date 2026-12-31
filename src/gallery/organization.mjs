@@ -15,13 +15,16 @@ export const folderList=db=>db.prepare("SELECT id,name,artist,auto_day FROM arch
 export const folderById=(db,id)=>db.prepare("SELECT id,name,artist,auto_day FROM archive_concert_folders WHERE id=?").bind(id).first();
 export async function saveFolder(db,form,id=null){
   const name=cleanLabel(form.get('name')||''),artist=cleanLabel(form.get('artist')||''),day=form.get('auto_day')||'';
-  if(name===null||artist===null||(!name&&!day)||(day&&!validDay(day))||(id&&!validFolder(id)))return {error:'Enter a valid concert name and date.',status:400};
-  if(id&&!await folderById(db,id))return {error:'Concert folder not found.',status:404};
+  if(name===null||artist===null||(!name&&!day&&!artist)||(day&&!validDay(day))||(id&&!validFolder(id)))return {error:'Enter an artist or a valid concert date.',status:400};
+  const prior=id?await folderById(db,id):null;
+  if(id&&!prior)return {error:'Concert folder not found.',status:404};
   if(day){
     const existing=await db.prepare('SELECT id FROM archive_concert_folders WHERE auto_day=?').bind(day).first();
     if(existing&&existing.id!==id)return {error:'That date already has an automatic concert folder. You can still create a manual folder.',status:409};
   }
-  const title=name||'Concert · '+day;
+  // Keep distinct legacy titles when editing only the artist or date.
+  const custom=prior&&!form.has('name')&&prior.artist&&prior.name!==prior.artist&&prior.name!=='Concert · '+prior.auto_day;
+  const title=custom?prior.name:name||artist||'Concert · '+day;
   if(id){
     await db.prepare('UPDATE archive_concert_folders SET name=?,artist=?,auto_day=? WHERE id=?').bind(title,artist,day||null,id).run();
   }else{
