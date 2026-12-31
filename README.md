@@ -6,7 +6,7 @@ The project combines iOS Shortcuts, Cloudflare Workers AI, private R2 object sto
 
 [![Concert Archive gallery demo with sample concert videos](docs/gallery-preview.jpg)](https://raw.githubusercontent.com/danielkulakouski/concert-archive-public/main/docs/gallery-demo.mp4)
 
-[▶ Watch the 19-second gallery demo](https://raw.githubusercontent.com/danielkulakouski/concert-archive-public/main/docs/gallery-demo.mp4) · Browse by date, open a concert folder, and play a clip. Recorded locally with sample data and original animations.
+[▶ Watch the 31-second product demo](https://raw.githubusercontent.com/danielkulakouski/concert-archive-public/main/docs/gallery-demo.mp4) · Follow a simulated iOS Shortcuts run through AI matching, upload and verification, then watch the gallery in action with sample data.
 
 ## Features
 
