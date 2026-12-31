@@ -4,9 +4,11 @@ A self-hosted, private video archive designed to move selected recordings out of
 
 The project combines iOS Shortcuts, Cloudflare Workers AI, private R2 object storage, D1, and a small authenticated web gallery. It stores original video bytes, not recompressed video.
 
-[![Concert Archive gallery demo with sample concert videos](docs/gallery-preview.jpg)](https://raw.githubusercontent.com/danielkulakouski/concert-archive-public/main/docs/gallery-demo.mp4)
+[![Concert Archive demo showing the private video gallery](docs/gallery-preview.jpg)](https://youtu.be/saMdzrwqvZo)
 
-[▶ Watch the 31-second product demo](https://raw.githubusercontent.com/danielkulakouski/concert-archive-public/main/docs/gallery-demo.mp4) · Follow a simulated iOS Shortcuts run through AI matching, upload and verification, then watch the gallery in action with sample data.
+[Watch on YouTube](https://youtu.be/saMdzrwqvZo) · [Download the 41-second demo](https://raw.githubusercontent.com/danielkulakouski/concert-archive-public/main/docs/gallery-demo.mp4)
+
+See how to free up iCloud space, verify archived originals and change the AI prompt to match other recordings. The demo uses sample data and a simulated Shortcut run.
 
 ## Features
 
