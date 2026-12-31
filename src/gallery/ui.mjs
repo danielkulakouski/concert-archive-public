@@ -13,7 +13,8 @@ small,.muted{color:var(--muted);font-size:14px}a{color:inherit;text-decoration:n
 form{display:flex;gap:10px;margin:24px 0 16px}input{min-width:0;flex:1;background:var(--surface);color:var(--primary);font:inherit;border:1px solid var(--border);padding:11px 14px;border-radius:12px}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(235px,1fr));gap:14px}.tile{display:block;overflow:hidden;border:1px solid var(--border);border-radius:16px;background:var(--surface)}.tile:hover{border-color:var(--accent)}
 .preview{height:140px;display:grid;place-items:center;background:linear-gradient(125deg,#211b38,#222a3d);position:relative}
-.play{display:grid;place-items:center;border:1px solid #8f85b2;border-radius:50%;width:54px;height:54px;color:#dfd4ff;font-size:22px;padding-left:3px;background:#252139}
+.preview canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;transition:opacity .18s}.preview canvas.ready{opacity:1}
+.play{position:absolute;bottom:10px;right:10px;display:grid;place-items:center;border:1px solid #8f85b2;border-radius:50%;width:32px;height:32px;color:#dfd4ff;font-size:13px;padding-left:2px;background:#10101bcc}
 .detail{padding:14px}.filename{font-weight:650;overflow-wrap:anywhere}.meta{display:flex;justify-content:space-between;gap:10px;color:var(--muted);font-size:13px;margin-top:5px}.verified{font-size:12px;color:#98deb8;margin-top:10px}.pending{font-size:12px;color:#e6c58f;margin-top:10px}
 .player{width:100%;max-height:70vh;background:#000;border:1px solid var(--border);border-radius:15px;margin:14px 0 16px}.actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:20px}
 .pages{display:flex;justify-content:space-between;align-items:center;margin-top:20px}.empty{border:1px dashed var(--border);border-radius:14px;padding:28px;text-align:center;color:var(--muted)}
@@ -53,7 +54,7 @@ export function listPage(rows,cap,total,q,page,more,o={}){
   const {view='all',day='',id='',groups=[],folder=null,unfiled=0,autoFolder=null}=o;
   const available=cap.capacity_bytes-cap.pilot_reserved_bytes-cap.production_reserved_bytes;
   const reserved=cap.capacity_bytes-available,percent=Math.min(100,Math.max(0,reserved/cap.capacity_bytes*100));
-  const tiles=rows.map(r=>'<a class="tile" href="/watch/'+esc(r.sha256)+'"><div class="preview"><span class="play" aria-hidden="true">▶</span></div><div class="detail"><div class="filename">'+esc(videoTitle(r))+'</div><div class="meta"><span>'+esc(videoDate(r))+'</span><span>'+size(r.size)+'</span></div>'+pill(r.artist||r.folder_name)+ '<div class="'+(r.recovery_method?'verified':'pending')+'">'+esc(stamp(r))+'</div></div></a>').join('');
+  const tiles=rows.map(r=>'<a class="tile" href="/watch/'+esc(r.sha256)+'"><div class="preview"><canvas aria-hidden="true" data-frame="/video/'+esc(r.sha256)+'"></canvas><span class="play" aria-hidden="true">▶</span></div><div class="detail"><div class="filename">'+esc(videoTitle(r))+'</div><div class="meta"><span>'+esc(videoDate(r))+'</span><span>'+size(r.size)+'</span></div>'+pill(r.artist||r.folder_name)+ '<div class="'+(r.recovery_method?'verified':'pending')+'">'+esc(stamp(r))+'</div></div></a>').join('');
   const extra={...(view==='day'?{day}:{}),...(view==='folder'?{id}:{})};
   const query=p=>link(view,{...extra,q,page:p});
   const heading=view==='day'?date(day==='unknown'?'':day):view==='folder'?folderTitle(folder):view==='unfiled'?'Unfiled videos':view==='dates'?'By date':view==='concerts'?'Concert folders':'All videos';
@@ -74,7 +75,7 @@ export function listPage(rows,cap,total,q,page,more,o={}){
     '<section class="stats" aria-label="Archive statistics"><div class="stat"><small>Videos</small><strong>'+total+'</strong></div><div class="stat"><small>Archived</small><strong>'+size(cap.production_verified_bytes)+'</strong></div><div class="stat"><small>Reserved / limit</small><strong>'+size(reserved)+' / '+size(cap.capacity_bytes)+'</strong><div class="bar" aria-hidden="true"><span style="width:'+percent.toFixed(2)+'%"></span></div></div></section>'+
     '<nav class="tabs" aria-label="Gallery views">'+tab('All videos','all',view==='all')+tab('By date','dates',['dates','day'].includes(view))+tab('Concerts','concerts',['concerts','folder','unfiled'].includes(view))+'</nav>'+
     '<form action="/" method="get"><input type="hidden" name="view" value="'+esc(view)+'">'+(view==='day'?'<input type="hidden" name="day" value="'+esc(day)+'">':'')+(view==='folder'?'<input type="hidden" name="id" value="'+esc(id)+'">':'')+'<input aria-label="Search videos or concert folders" name="q" value="'+esc(q)+'" placeholder="Search name, date or artist" maxlength="80"><button type="submit">Search</button></form>'+
-    body+((page>1||more)?'<nav class="pages" aria-label="Pages">'+(page>1?'<a class="button" href="'+esc(query(page-1))+'">Previous</a>':'<span></span>')+'<small>Page '+page+'</small>'+(more?'<a class="button" href="'+esc(query(page+1))+'">Next</a>':'<span></span>')+'</nav>':''));
+    body+(rows.length?'<script>'+previewScript+'</script>':'')+((page>1||more)?'<nav class="pages" aria-label="Pages">'+(page>1?'<a class="button" href="'+esc(query(page-1))+'">Previous</a>':'<span></span>')+'<small>Page '+page+'</small>'+(more?'<a class="button" href="'+esc(query(page+1))+'">Next</a>':'<span></span>')+'</nav>':''));
 }
 export function watchPage(r,folders=[]){
   const k=esc(r.sha256),selected=r.manual_folder_id||'';
@@ -85,3 +86,53 @@ export function watchPage(r,folders=[]){
     '<section class="organize"><h2>Organize video</h2><p class="help">'+(r.source_day?'Original captured date: '+esc(date(r.source_day)):'Capture date is missing. You can enter the date from Photos.')+'</p><form class="edit" action="/organize/video/'+k+'" method="post"><label class="wide">Video name<input name="display_name" maxlength="120" value="'+esc(r.display_name||'')+'" placeholder="'+esc(r.filename)+'"><span class="help">Blank uses the original filename. Downloads always keep the original name.</span></label><label>Capture date override<input type="date" name="override_day" min="1970-01-01" max="9999-12-31" value="'+esc(r.override_day||'')+'"><span class="help">Blank uses the original date, if available.</span></label><label>Concert folder<select name="folder_id">'+options+'</select><span class="help"><a href="'+esc(link('concerts'))+'">Create or edit concert folders</a></span></label><button class="primary" type="submit">Save details</button></form></section>');
 }
 export function errorPage(message){return layout('Concert archive','<header><a class="button" href="/">← Archive</a></header><div class="empty"><h2>Could not save</h2><p>'+esc(message)+'</p></div>');}
+
+const previewScript=`// Decode two visible frames at a time, then release the media resources.
+const queue = [];
+let active = 0;
+function pump(){
+ while(active < 2 && queue.length){
+  const canvas=queue.shift();
+  if(!canvas.isConnected)continue;
+  active++;
+  const video=document.createElement('video');
+  let finished=false;
+  function release(){
+   if(finished)return;
+   finished=true;
+   clearTimeout(timer);
+   video.onloadedmetadata=video.onseeked=video.onerror=null;
+   video.removeAttribute('src');
+   video.load();
+   active--;
+   pump();
+  }
+  const timer=setTimeout(release,18000);
+  video.muted=true;
+  video.playsInline=true;
+  video.preload='metadata';
+  video.onerror=release;
+  video.onloadedmetadata=()=>{
+   video.currentTime=Math.min(1,video.duration/3);
+  };
+  video.onseeked=()=>{
+   try{
+    const scale=Math.min(1,640/Math.max(video.videoWidth,video.videoHeight));
+    canvas.width=Math.round(video.videoWidth*scale);
+    canvas.height=Math.round(video.videoHeight*scale);
+    canvas.getContext('2d').drawImage(video,0,0,canvas.width,canvas.height);
+    canvas.classList.add('ready');
+   }finally{release();}
+  };
+  video.src=canvas.dataset.frame;
+ }
+}
+const observer=new IntersectionObserver(entries=>{
+ for(const item of entries)if(item.isIntersecting){
+  observer.unobserve(item.target);
+  queue.push(item.target);
+ }
+ pump();
+});
+document.querySelectorAll('canvas[data-frame]').forEach(c=>observer.observe(c));
+`;

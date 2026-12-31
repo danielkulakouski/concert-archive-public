@@ -33,18 +33,31 @@ export async function scanResult(env,meta,frameSha,revision,r,cached) {
   }
   return {sourceKey,recordedAt:meta.recordedAt,scanOutcome:item?.outcome||'pending',scanComplete:!!item&&item.outcome!=='pending'};
 }
-export const isScanPath=p=>p==='/api/scan/next'||p==='/api/scan/complete';
+export const isScanPath=p=>p==='/api/scan/checkpoint'||p==='/api/scan/next'||p==='/api/scan/complete';
 export async function scanRoute(req,env,path,json,boundedBody,revision) {
+  if(path==='/api/scan/checkpoint'&&req.method==='POST'){
+    const raw=req.headers.get('x-archive-recorded-at');
+    if(!raw||!DATE_FORMAT.test(raw)||!Number.isFinite(Date.parse(raw)))return json(400,{error:'invalid_scan_metadata'});
+    const stamp=new Date(raw).toISOString();
+    const saved=await env.DB.prepare(`INSERT INTO archive_batch_cursor(model_revision,recorded_at)
+      SELECT model_revision,recorded_at FROM archive_scan_items
+      WHERE model_revision=? AND recorded_at=? AND outcome IN ('archived','uncertain','non_concert')
+      LIMIT 1 ON CONFLICT(model_revision) DO UPDATE SET recorded_at=MAX(recorded_at,excluded.recorded_at)
+      RETURNING recorded_at`).bind(revision,stamp).first();
+    if(!saved)return json(409,{error:'checkpoint_unconfirmed'});
+    return new Response('SAVED',{headers:{'Content-Type':'text/plain','Cache-Control':'no-store'}});
+  }
   if(path==='/api/scan/next'&&req.method==='GET'){
-    const p=await env.DB.prepare(`SELECT MAX(CASE WHEN outcome<>'pending' THEN recorded_at END) AS last_completed_at,
+    const p=await env.DB.prepare(`SELECT
+      (SELECT recorded_at FROM archive_batch_cursor WHERE model_revision=?) AS last_completed_at,
       COALESCE(SUM(outcome<>'pending'),0) AS completed,
       COALESCE(SUM(outcome='archived'),0) AS archived,
       COALESCE(SUM(outcome IN ('uncertain','failed','oversized')),0) AS review,
-      COALESCE(SUM(outcome='pending'),0) AS pending, MIN(CASE WHEN outcome='pending' THEN recorded_at END) AS earliest_pending_at FROM archive_scan_items WHERE model_revision=?`).bind(revision).first();
-    const anchor=p.last_completed_at?Math.min(Date.parse(p.last_completed_at),p.earliest_pending_at?Date.parse(p.earliest_pending_at):Infinity):0;
+      COALESCE(SUM(outcome='pending'),0) AS pending FROM archive_scan_items WHERE model_revision=?`).bind(revision,revision).first();
+    const anchor=p.last_completed_at?Date.parse(p.last_completed_at):0;
     const date=Math.max(0,anchor-5000);
     // Never use a scan checkpoint as a deletion authorization. It can skip old imports.
-    return json(200,{startDate:new Date(date).toISOString(),lastCompletedAt:p.last_completed_at,completed:p.completed,archived:p.archived,review:p.review,pending:p.pending,batchLimit:60});
+    return json(200,{startDate:new Date(date).toISOString(),lastCompletedAt:p.last_completed_at,completed:p.completed,archived:p.archived,review:p.review,pending:p.pending,batchLimit:250});
   }
   if(path!=='/api/scan/complete'||req.method!=='POST')return json(405,{error:'method_not_allowed'});
   if(req.headers.get('content-type')?.split(';')[0].trim().toLowerCase()!=='application/json')return json(415,{error:'json_required'});

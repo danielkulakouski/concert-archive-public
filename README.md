@@ -116,6 +116,7 @@ The helper accepts one original Photos video, retrieves its original name and ca
 
 | Endpoint | Method | Purpose |
 | --- | --- | --- |
+| /api/scan/checkpoint | POST | Acknowledge a completed batch item via X-Archive-Recorded-At |
 | /api/scan/next | GET | Retrieve chronological scan cursor |
 | /api/scan/classify | POST | Send raw JPEG body and capture metadata headers |
 | /api/uploads/init | POST | Reserve bytes and request a signed PUT URL |
@@ -129,7 +130,11 @@ Metadata for scan classification: `Content-Type: image/jpeg`, `X-Archive-Recorde
 
 The upload-init JSON body contains `sha256`, `md5`, `size`, `name`, `recordedAt`, and `frameSha256`. Only perform the PUT for `status: upload_ready`, with the supplied content length, content MD5 and `If-None-Match: *` headers. Poll status by SHA-256. For an already-verified object, skip upload and check its recovery receipt.
 
-Download the entire original from the signed recovery URL, hash the downloaded bytes, compare the digest to the original, and POST `sha256`, `recoveredSha256`, `recoveryId` to confirm. Then POST `sourceKey` and `sha256` to complete the scan. Non-concert and uncertain classifications are checkpointed automatically; uncertain items should be reviewed manually. Stop on any unexpected response.
+Download the entire original from the signed recovery URL, hash the downloaded bytes, compare the digest to the original, and POST `sha256`, `recoveredSha256`, `recoveryId` to confirm. Then POST `sourceKey` and `sha256` to complete the scan. Non-concert and uncertain classifications are recorded automatically. Only the batch wrapper advances the cursor and uncertain items should be reviewed manually. Stop on any unexpected response.
+
+Apply migration 0013 and update the batch Shortcut together. The old wrapper cannot advance the new cursor. The new wrapper captures Date Taken before running the helper, then sends it after DONE. Manual tests cannot advance the batch. Existing installations start from the beginning unless a known safe batch position is seeded. Keep automatic deletion off while testing. Increase the one-item trial limit after testing to get past the five-second overlap.
+
+The gallery loads frames from visible videos using authenticated media requests. These count toward gallery traffic and use bandwidth. Unsupported codecs may show only a play button. The preview script hash in the gallery security policy must match the inline script exactly.
 
 A wrapper shortcut fetches the next cursor, finds Photos videos newer than that timestamp sorted oldest first, repeats the helper one video at a time, and stops on an unfinished item. Use small batches initially. The date cursor has a five-second overlap with deduplication; it is not a guarantee of coverage for older imports, duplicate capture timestamps, or arbitrarily reordered assets. Do not use a scan checkpoint as authorization to delete anything.
 

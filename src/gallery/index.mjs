@@ -3,7 +3,7 @@ import {listPage,watchPage,errorPage} from './ui.mjs';
 import {validDay,validFolder,sameOriginForm,readForm,folderList,folderById,saveFolder,saveVideoInfo} from './organization.mjs';
 const LIMIT=`INSERT INTO archive_gallery_requests(utc_day,count) VALUES(date('now'),1)
 ON CONFLICT(utc_day) DO UPDATE SET count=count+1 WHERE count<600 RETURNING count`;
-const HEADERS={'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','X-Frame-Options':'DENY','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; media-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"};
+const HEADERS={'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','X-Frame-Options':'DENY','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; media-src 'self'; script-src 'sha256-7vd5PRRcyDKE/MYcg46ByfnzX5+tHgDbALylIgsZJbc='; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"};
 const response=(body,status=200,headers={})=>new Response(body,{status,headers:{...HEADERS,...headers}});
 // HTML form POSTs need the same-origin Origin header. no-referrer forces Origin:null.
 // Same-origin still suppresses referrers to external destinations. Media stays no-referrer.

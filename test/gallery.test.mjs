@@ -41,7 +41,7 @@ test('single ranges including Safari probe, suffix and end clamp; invalid range 
 });
 test('all gallery UI strings escaped; no autoplay or preloaded media on list',()=>{
  const page=listPage([{sha256:sha,filename:'<script>oops</script>',recorded_at:'',size:1000000,state:'md5_verified'}],{capacity_bytes:1e11,pilot_reserved_bytes:0,production_reserved_bytes:1e6,production_verified_bytes:1e6},1,'"><img src=x>',1,false);
- assert.ok(!page.includes('<script>oops</script>'));assert.ok(!page.includes('<img src=x>'));assert.ok(!page.includes('<video'));assert.match(page,/&lt;script&gt;/);
+ assert.ok(!page.includes('<script>oops</script>'));assert.ok(!page.includes('<img src=x>'));assert.ok(!page.includes('<video'));assert.ok(page.includes('data-frame="/video/'+sha));assert.ok(page.includes('IntersectionObserver'));assert.match(page,/&lt;script&gt;/);
 });
 test('authenticated list and stream; private date, folder and tag editing without media writes',async()=>{
  const db=new DatabaseSync(':memory:');
