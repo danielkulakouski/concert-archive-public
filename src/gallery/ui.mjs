@@ -42,6 +42,7 @@ form{display:flex;gap:10px;margin:12px 0}input{min-width:0;flex:1;background:var
 .organize summary::after{content:'';width:8px;height:8px;border-bottom:2px solid var(--accent);border-right:2px solid var(--accent);transform:rotate(45deg);margin:0 4px 4px}
 .organize details[open] summary::after{transform:rotate(225deg);margin-top:7px}
 @media(max-width:550px){main{padding-top:14px}.tabs{gap:2px}.tab{padding:6px 4px;font-size:13px;min-height:38px}.stat{padding:8px}.stat strong{font-size:16px;margin:0}.stat small{font-size:11px}.stats{grid-template-columns:0.7fr 1fr 1.4fr}.stats{margin:10px 0}.edit input{max-width:100%}h1{font-size:23px}.folder-card{min-height:66px}.grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.stat .usage{font-size:clamp(14px,3.7vw,20px);white-space:nowrap;font-variant-numeric:tabular-nums}@media(max-width:380px){.stat .usage{font-size:13px}}
 @media(max-width:340px){.grid{grid-template-columns:1fr}.stats{grid-template-columns:1fr}}
 `;
 function layout(title,body){
@@ -68,7 +69,7 @@ export function listPage(rows,cap,total,q,page,more,o={}){
   const {view='all',day='',id='',groups=[],folder=null,unfiled=0,autoFolder=null}=o;
   const available=cap.capacity_bytes-cap.pilot_reserved_bytes-cap.production_reserved_bytes;
   const reserved=cap.capacity_bytes-available,percent=Math.min(100,Math.max(0,reserved/cap.capacity_bytes*100));
-  const tiles=rows.map(r=>'<a class="tile" href="/watch/'+esc(r.sha256)+'"><div class="preview">'+(r.thumbnail?'<img alt="" decoding="async" src="data:image/jpeg;base64,'+esc(r.thumbnail)+'">':'<canvas aria-hidden="true" data-frame="/video/'+esc(r.sha256)+'"></canvas>')+'<span class="filesize">'+size(r.size)+'</span><span class="play" aria-hidden="true">▶︎</span></div><div class="detail"><div class="filename">'+esc(videoTitle(r))+'</div>'+pill(r.artist||r.folder_name)+'<div class="meta">'+esc(videoDate(r))+'</div></div></a>').join('');
+  const tiles=rows.map(r=>'<a class="tile" href="/watch/'+esc(r.sha256)+'"><div class="preview">'+(r.thumbnail?'<img alt="" decoding="async" src="data:image/jpeg;base64,'+esc(r.thumbnail)+'">':'<canvas aria-hidden="true" data-frame="/video/'+esc(r.sha256)+'"></canvas>')+'<span class="filesize">'+size(r.size)+'</span><span class="play" aria-hidden="true"></span></div><div class="detail"><div class="filename">'+esc(videoTitle(r))+'</div>'+pill(r.artist||r.folder_name)+'<div class="meta">'+esc(videoDate(r))+'</div></div></a>').join('');
   const extra={...(view==='day'?{day}:{}),...(view==='folder'?{id}:{})};
   const query=p=>link(view,{...extra,q,page:p});
   const heading=view==='day'?date(day==='unknown'?'':day):view==='folder'?folderTitle(folder):view==='unfiled'?'Unfiled videos':view==='dates'?'By date':view==='concerts'?'Concert folders':'All videos';
@@ -86,7 +87,7 @@ export function listPage(rows,cap,total,q,page,more,o={}){
    body+=(rows.length?'<div class="grid">'+tiles+'</div>':'<div class="empty">No archived videos match.</div>');
   }
   return layout('Concert archive','<header><div><h1>Concert archive</h1></div><a class="button" href="/cdn-cgi/access/logout">Sign out</a></header>'+
-    '<section class="stats" aria-label="Archive statistics"><div class="stat"><small>Videos</small><strong>'+total+'</strong></div><div class="stat"><small>Archived</small><strong>'+size(cap.production_verified_bytes)+'</strong></div><div class="stat"><small>Reserved / '+(cap.capacity_bytes/1e9)+' GB</small><strong title="'+size(reserved)+' / '+size(cap.capacity_bytes)+'">'+percent.toFixed(1)+'%</strong><div class="bar" aria-hidden="true"><span style="width:'+percent.toFixed(2)+'%"></span></div></div></section>'+
+    '<section class="stats" aria-label="Archive statistics"><div class="stat"><small>Videos</small><strong>'+total+'</strong></div><div class="stat"><small>Archived</small><strong>'+size(cap.production_verified_bytes)+'</strong></div><div class="stat"><small>Reserved</small><strong class="usage">'+(reserved/1e9).toFixed(2)+' / '+(cap.capacity_bytes/1e9)+' GB</strong><div class="bar" aria-hidden="true"><span style="width:'+percent.toFixed(2)+'%"></span></div></div></section>'+
     '<nav class="tabs" aria-label="Gallery views">'+tab('All videos','all',view==='all')+tab('By date','dates',['dates','day'].includes(view))+tab('Concerts','concerts',['concerts','folder','unfiled'].includes(view))+'</nav>'+
     '<form action="/" method="get"><input type="hidden" name="view" value="'+esc(view)+'">'+(view==='day'?'<input type="hidden" name="day" value="'+esc(day)+'">':'')+(view==='folder'?'<input type="hidden" name="id" value="'+esc(id)+'">':'')+'<input aria-label="Search videos or concert folders" name="q" value="'+esc(q)+'" placeholder="Search name, date or artist" maxlength="80"><button type="submit">Search</button></form>'+
     body+(rows.some(r=>!r.thumbnail)?'<script>'+previewScript+'</script>':'')+((page>1||more)?'<nav class="pages" aria-label="Pages">'+(page>1?'<a class="button" href="'+esc(query(page-1))+'">Previous</a>':'<span></span>')+'<small>Page '+page+'</small>'+(more?'<a class="button" href="'+esc(query(page+1))+'">Next</a>':'<span></span>')+'</nav>':''));
