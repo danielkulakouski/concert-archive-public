@@ -86,7 +86,7 @@ export function listPage(rows,cap,total,q,page,more,o={}){
    if(view==='folder')body+=folderEditor(folder,'Edit concert');
    body+=(rows.length?'<div class="grid">'+tiles+'</div>':'<div class="empty">No archived videos match.</div>');
   }
-  return layout('Concert archive','<header><div><h1>Concert archive</h1></div><a class="button" href="/cdn-cgi/access/logout">Sign out</a></header>'+
+  return layout('Concert Archive','<header><div><h1>Concert Archive</h1></div><a class="button" href="/cdn-cgi/access/logout">Sign out</a></header>'+
     '<section class="stats" aria-label="Archive statistics"><div class="stat"><small>Videos</small><strong>'+total+'</strong></div><div class="stat"><small>Archived</small><strong>'+size(cap.production_verified_bytes)+'</strong></div><div class="stat"><small>Reserved</small><strong class="usage">'+(reserved/1e9).toFixed(2)+' / '+(cap.capacity_bytes/1e9)+' GB</strong><div class="bar" aria-hidden="true"><span style="width:'+percent.toFixed(2)+'%"></span></div></div></section>'+
     '<nav class="tabs" aria-label="Gallery views">'+tab('All videos','all',view==='all')+tab('By date','dates',['dates','day'].includes(view))+tab('Concerts','concerts',['concerts','folder','unfiled'].includes(view))+'</nav>'+
     '<form action="/" method="get"><input type="hidden" name="view" value="'+esc(view)+'">'+(view==='day'?'<input type="hidden" name="day" value="'+esc(day)+'">':'')+(view==='folder'?'<input type="hidden" name="id" value="'+esc(id)+'">':'')+'<input aria-label="Search videos or concert folders" name="q" value="'+esc(q)+'" placeholder="Search name, date or artist" maxlength="80"><button type="submit">Search</button></form>'+
@@ -95,12 +95,12 @@ export function listPage(rows,cap,total,q,page,more,o={}){
 export function watchPage(r,folders=[]){
   const k=esc(r.sha256),selected=r.manual_folder_id||'';
   const options='<option value=""'+(!selected?' selected':'')+'>Automatic by date / no matching folder</option>'+folders.map(f=>'<option value="'+esc(f.id)+'"'+(selected===f.id?' selected':'')+'>'+esc(folderTitle(f)+(f.auto_day?' · '+date(f.auto_day):artistTag(f)?' · '+f.artist:''))+'</option>').join('');
-  return layout(videoTitle(r)+' · Concert archive','<header><a class="button" href="/">← Archive</a><a class="button" href="/cdn-cgi/access/logout">Sign out</a></header><h2>'+esc(videoTitle(r))+'</h2><p class="muted">'+esc(videoDate(r))+' · '+size(r.size)+'</p>'+
+  return layout(videoTitle(r)+' · Concert Archive','<header><a class="button" href="/">← Archive</a><a class="button" href="/cdn-cgi/access/logout">Sign out</a></header><h2>'+esc(videoTitle(r))+'</h2><p class="muted">'+esc(videoDate(r))+' · '+size(r.size)+'</p>'+
     (r.folder_id?'<a class="tag" href="'+esc(link('folder',{id:r.folder_id}))+'">'+esc(r.folder_name)+'</a>':'')+pill(r.artist===r.folder_name?'':r.artist)+
     '<video class="player" controls playsinline preload="none" src="/video/'+k+'">Your browser does not support playback. Download the original.</video><p class="'+(r.recovery_method?'verified':'pending')+'">'+esc(stamp(r))+'</p><div class="actions"><a class="button primary" href="/download/'+k+'">Download original</a></div>'+
     '<section class="organize"><h2>Organize video</h2><p class="help">'+(r.source_day?'Original captured date: '+esc(date(r.source_day)):'Capture date is missing. You can enter the date from Photos.')+'</p><form class="edit" action="/organize/video/'+k+'" method="post"><label class="wide">Video name<input name="display_name" maxlength="120" value="'+esc(r.display_name||'')+'" placeholder="'+esc(r.filename)+'"><span class="help">Blank uses the original filename. Downloads always keep the original name.</span></label><label>Capture date override<input type="date" name="override_day" min="1970-01-01" max="9999-12-31" value="'+esc(r.override_day||'')+'"><span class="help">Blank uses the original date, if available.</span></label><label>Concert folder<select name="folder_id">'+options+'</select><span class="help"><a href="'+esc(link('concerts'))+'">Create or edit concert folders</a></span></label><button class="primary" type="submit">Save details</button></form></section>');
 }
-export function errorPage(message){return layout('Concert archive','<header><a class="button" href="/">← Archive</a></header><div class="empty"><h2>Could not save</h2><p>'+esc(message)+'</p></div>');}
+export function errorPage(message){return layout('Concert Archive','<header><a class="button" href="/">← Archive</a></header><div class="empty"><h2>Could not save</h2><p>'+esc(message)+'</p></div>');}
 
 const previewScript=`// Decode two visible frames at a time, then release the media resources.
 const queue = [];
