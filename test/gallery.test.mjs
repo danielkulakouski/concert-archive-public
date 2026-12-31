@@ -45,11 +45,11 @@ test('all gallery UI strings escaped; no autoplay or preloaded media on list',()
 });
 test('authenticated list and stream; private date, folder and tag editing without media writes',async()=>{
  const db=new DatabaseSync(':memory:');
- for(const name of ['0001_pilot.sql','0002_local_pilot.sql','0003_archive_controls.sql','0004_api_limits.sql','0005_upload_evidence.sql','0006_recovery.sql','0007_scan_progress.sql','0008_stage_status.sql','0009_gallery_organization.sql','0010_gallery_video_names.sql','0014_gallery_thumbnails.sql'])db.exec(readFileSync(new URL('../migrations/'+name,import.meta.url),'utf8'));
+ for(const name of ['0001_pilot.sql','0002_local_pilot.sql','0003_archive_controls.sql','0004_api_limits.sql','0005_upload_evidence.sql','0006_recovery.sql','0007_scan_progress.sql','0008_stage_status.sql','0009_gallery_organization.sql','0010_gallery_video_names.sql','0014_gallery_thumbnails.sql','0015_gallery_requests.sql'])db.exec(readFileSync(new URL('../migrations/'+name,import.meta.url),'utf8'));
  db.exec("UPDATE archive_controls SET uploads_enabled=1");
  db.prepare("INSERT INTO archive_media(sha256,md5,size,filename,recorded_at,mime,state) VALUES(?,?,?,?,?,?,?)").run(sha,md5,100,'IMG_1234','','video/quicktime','md5_verified');
  const d1={prepare(sql){let params=[];return {bind(...p){params=p;return this;},first(){return db.prepare(sql).get(...params)||null;},all(){return {results:db.prepare(sql).all(...params)};},run(){return db.prepare(sql).run(...params);}};},async batch(stmts){return stmts.map(s=>s.all());}};
- const reads=[];const live={...env,DB:d1,ARCHIVE:{async head(key){assert.equal(key,'archive/'+sha);return {size:100,etag:md5,checksums:{md5:Buffer.from(md5,'hex')}};},async get(key,opts){assert.equal(key,'archive/'+sha);reads.push(opts);return {body:new Uint8Array(opts.range?.length||100)};}}};
+ const reads=[];const live={...env,DB:d1,ARCHIVE:{async head(key){assert.equal(key,'archive/'+sha);return {size:100,etag:md5,checksums:{md5:Buffer.from(md5,'hex')}};},async get(key,opts){assert.equal(key,'archive/'+sha);reads.push(opts);return {size:100,etag:md5,checksums:{md5:Buffer.from(md5,"hex")},body:new Uint8Array(opts.range?.length||100)};}}};
  const old=globalThis.fetch;globalThis.fetch=fakeFetch;
  const post=(path,body,origin='https://'+host,jwt=token())=>gallery.fetch(new Request('https://'+host+path,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded','Origin':origin,'Sec-Fetch-Site':'same-origin',...(jwt?{'Cf-Access-Jwt-Assertion':jwt}:{})},body:new URLSearchParams(body)}),live);
 
@@ -65,7 +65,22 @@ test('authenticated list and stream; private date, folder and tag editing withou
  assert.ok(!cached.includes('data-frame=')&&!cached.includes('<script>'));
  assert.equal(reads.length,0);
  r=await gallery.fetch(req('/video/'+sha,token(),{Range:'bytes=0-1'}),live);assert.equal(r.status,206);assert.equal(r.headers.get('content-range'),'bytes 0-1/100');assert.equal((await r.arrayBuffer()).byteLength,2);
- assert.equal(r.headers.get('cache-control'),'private, no-store');assert.equal(r.headers.get('referrer-policy'),'no-referrer');assert.equal(reads[0].onlyIf.etagMatches,md5);
+ assert.equal(r.headers.get('cache-control'),'private, no-store');assert.equal(r.headers.get('referrer-policy'),'no-referrer');assert.equal(reads.length,1);
+ db.prepare("UPDATE archive_media SET mime='application/octet-stream' WHERE sha256=?").run(sha);
+ let probes=0;
+ const stream={...live,ARCHIVE:{get:async(key,opts)=>{
+  if(opts.onlyIf){probes++;return {body:true,arrayBuffer:async()=>Buffer.from('0000ftypqt  ')};}
+  return live.ARCHIVE.get(key,opts);
+ }}};
+ for(const range of ['bytes=0-1','bytes=2-9']){
+  const part=await gallery.fetch(req('/video/'+sha,token(),{Range:range}),stream);
+  assert.equal(part.status,206);
+  assert.equal(part.headers.get('content-type'),'video/quicktime');
+ }
+ assert.equal(probes,1);
+ db.prepare("UPDATE archive_media SET mime='video/quicktime' WHERE sha256=?").run(sha);
+ const bad={...live,ARCHIVE:{get:async()=>({size:100,checksums:{md5:new Uint8Array(16)},body:new Uint8Array(2)})}};
+ assert.equal((await gallery.fetch(req('/video/'+sha,token(),{Range:'bytes=0-1'}),bad)).status,503);
  r=await gallery.fetch(req('/download/'+sha),live);assert.equal(r.status,200);assert.match(r.headers.get('content-disposition'),/IMG_1234.mov/);
  assert.equal((await gallery.fetch(req('/video/'+sha,token(),{},'DELETE'),live)).status,405);
  // Cross-origin and unauthenticated mutations are blocked before writing.

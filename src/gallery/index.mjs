@@ -1,8 +1,8 @@
 import {accessAllowed} from './access.mjs';
 import {listPage,watchPage,errorPage} from './ui.mjs';
 import {validDay,validFolder,sameOriginForm,readForm,folderList,folderById,saveFolder,saveVideoInfo} from './organization.mjs';
-const LIMIT=`INSERT INTO archive_gallery_requests(utc_day,count) VALUES(date('now'),1)
-ON CONFLICT(utc_day) DO UPDATE SET count=count+1 WHERE count<600 RETURNING count`;
+const LIMIT=`INSERT INTO archive_gallery_requests_v2(utc_day,count) VALUES(date('now'),1)
+ON CONFLICT(utc_day) DO UPDATE SET count=count+1 WHERE count<5000 RETURNING count`;
 const HEADERS={'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','X-Frame-Options':'DENY','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; media-src 'self'; img-src data:; connect-src 'self'; script-src 'sha256-FgXqlzMui+AnuSWJYO9hLrvJ8dYa5/TSDwBREDRTVdc='; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"};
 const response=(body,status=200,headers={})=>new Response(body,{status,headers:{...HEADERS,...headers}});
 // HTML form POSTs need the same-origin Origin header. no-referrer forces Origin:null.
@@ -30,13 +30,21 @@ export function rangeSpec(header,size) {
  }
  return {offset:start,length:end-start+1,end};
 }
+const detectedTypes=new Map();
 async function fileType(env,row,obj,key) {
  if(allowedTypes.has(row.mime))return row.mime;
  const type=obj.httpMetadata?.contentType?.split(';')[0];if(allowedTypes.has(type))return type;
+ const cacheKey=key+':'+obj.etag;
+ if(detectedTypes.has(cacheKey))return detectedTypes.get(cacheKey);
  const sample=await env.ARCHIVE.get(key,{range:{offset:0,length:Math.min(16,obj.size)},onlyIf:{etagMatches:obj.etag}});
  if(!sample?.body)return 'application/octet-stream';
  const b=new Uint8Array(await sample.arrayBuffer());
- if(b.length>=12&&String.fromCharCode(...b.slice(4,8))==='ftyp')return String.fromCharCode(...b.slice(8,12))==='qt  '?'video/quicktime':'video/mp4';
+ if(b.length>=12&&String.fromCharCode(...b.slice(4,8))==='ftyp'){
+  const detected=String.fromCharCode(...b.slice(8,12))==='qt  '?'video/quicktime':'video/mp4';
+  if(detectedTypes.size>=256)detectedTypes.delete(detectedTypes.keys().next().value);
+  detectedTypes.set(cacheKey,detected);
+  return detected;
+ }
  return 'application/octet-stream';
 }
 export function downloadName(row,type){
@@ -46,17 +54,20 @@ export function downloadName(row,type){
  return 'attachment; filename="'+fallback+'"; filename*=UTF-8\'\''+encodeURIComponent(name).replace(/['()*]/g,c=>'%'+c.charCodeAt(0).toString(16).toUpperCase());
 }
 async function serveVideo(req,env,row,download) {
- const key='archive/'+row.sha256,obj=await env.ARCHIVE.head(key);
- if(!obj||obj.size!==row.size||hex(obj.checksums?.md5)!==row.md5)return response('File unavailable',503);
- let range;try{range=rangeSpec(req.headers.get('range'),obj.size);}catch{return response(null,416,{'Content-Range':'bytes */'+obj.size,'Accept-Ranges':'bytes'});}
+ const key='archive/'+row.sha256;
+ let range;try{range=rangeSpec(req.headers.get('range'),row.size);}catch{return response(null,416,{'Content-Range':'bytes */'+row.size,'Accept-Ranges':'bytes'});}
+ // Validate the metadata returned with the same object body before streaming.
+ const head=req.method==='HEAD';
+ const obj=head?await env.ARCHIVE.head(key):await env.ARCHIVE.get(key,range?{range:{offset:range.offset,length:range.length}}:{});
+ if(!obj||(!head&&!obj.body)||obj.size!==row.size||hex(obj.checksums?.md5)!==row.md5){
+  await obj?.body?.cancel?.();
+  return response('File unavailable',503);
+ }
  const type=await fileType(env,row,obj,key);
  const h={'Content-Type':type,'Accept-Ranges':'bytes','Content-Length':String(range?range.length:obj.size),'ETag':obj.httpEtag||'"'+obj.etag+'"'};
  if(range)h['Content-Range']='bytes '+range.offset+'-'+range.end+'/'+obj.size;
  if(download)h['Content-Disposition']=downloadName(row,type);
- if(req.method==='HEAD')return response(null,range?206:200,h);
- const data=await env.ARCHIVE.get(key,{onlyIf:{etagMatches:obj.etag},...(range?{range:{offset:range.offset,length:range.length}}:{})});
- if(!data?.body)return response('File unavailable',503);
- return response(data.body,range?206:200,h);
+ return response(head?null:obj.body,range?206:200,h);
 }
 const VIEWS=new Set(['all','dates','concerts','day','folder','unfiled']);
 async function browse(req,env,url){
@@ -121,7 +132,7 @@ export default {async fetch(req,env){
  if(isPost&&(!folderRoute&&!infoRoute||url.search))return response('Method not allowed',405);
  if(isPost&&!sameOriginForm(req,env.GALLERY_HOST))return deny();
  try {
-  if(!await env.DB.prepare(LIMIT).first())return response('Daily gallery request limit reached',429);
+  if(!await env.DB.prepare(LIMIT).first())return response('Daily gallery request limit reached. Resets at 00:00 UTC.',429);
   if(isPost){
    const form=await readForm(req);if(!form)return fail('Invalid form.');
    const saved=folderRoute?await saveFolder(env.DB,form,folderRoute[1]||null):await saveVideoInfo(env.DB,infoRoute[1],form);
