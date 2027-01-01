@@ -205,3 +205,9 @@ This is an early-stage personal archival project, not a hosted commercial servic
 ## License
 
 MIT.
+
+### Diagnosing a stalled Photos read
+
+Apply migration 0017 to enable private diagnostics. The last 64 preview-ready and upload-init observations reference existing scan records. No extra filenames, photos, or credentials are stored. The next batch response includes a retryHint when the same pending item has at least two preview observations in the last 24 hours without a matching initialization since those previews. An ambiguous capture time and frame match cannot reliably identify the source. Treat the hint as a lead only. It never authorizes deletion or advances progress.
+
+If Photos stops the helper after classification, check the capture time, then test the file name, file size and both hash actions separately on the phone. A preview can succeed before the full file is available. Keep the original until recovery is verified.

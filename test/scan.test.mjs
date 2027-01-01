@@ -7,7 +7,7 @@ const jpeg=Uint8Array.from([255,216,255,192,0,11,8,0,16,0,16,1,1,17,0,255,217]),
 const old='2020-01-01T00:00:00Z',later='2020-01-01T00:01:00Z',sha='a'.repeat(64),md5='b'.repeat(32);
 function fixture(){
  const db=new DatabaseSync(':memory:');
- for(const name of ['0001_pilot.sql','0002_local_pilot.sql','0003_archive_controls.sql','0004_api_limits.sql','0005_upload_evidence.sql','0006_recovery.sql','0007_scan_progress.sql','0011_classifier_progress_index.sql','0013_batch_cursor.sql','0016_scan_retries.sql']) db.exec(readFileSync(new URL('../migrations/'+name,import.meta.url),'utf8'));
+ for(const name of ['0001_pilot.sql','0002_local_pilot.sql','0003_archive_controls.sql','0004_api_limits.sql','0005_upload_evidence.sql','0006_recovery.sql','0007_scan_progress.sql','0011_classifier_progress_index.sql','0013_batch_cursor.sql','0016_scan_retries.sql','0017_scan_trace.sql']) db.exec(readFileSync(new URL('../migrations/'+name,import.meta.url),'utf8'));
  db.exec('UPDATE archive_controls SET ai_enabled=1,uploads_enabled=1');
  const d1={prepare(sql){let p=[];return {bind(...v){p=v;return this;},first(){return db.prepare(sql).get(...p)||null;},run(){return db.prepare(sql).run(...p);}};}};
  let calls=0,p=.98;
@@ -104,4 +104,24 @@ test('prioritize interrupted uploads, rotate gaps, and respect attempt limits',a
  f.db.exec('DELETE FROM archive_scan_retries; UPDATE archive_upload_attempts SET issued_at=unixepoch()-1000');
  assert.equal(await next(),new Date(middle).toISOString());
  assert.equal(await next(),new Date(old).toISOString());
+});
+import {traceInit} from '../src/scan.mjs';
+test('repeated previews flag a stalled read without skipping, storing names or claiming success',async()=>{
+ const f=fixture(),next=async()=> (await (await f.next()).json());
+ const a=await (await f.classify()).json();
+ assert.equal((await next()).retryHint,null);
+ await f.classify();
+ const r=await next();
+ assert.deepEqual(r.retryHint,{recordedAt:a.recordedAt,previews:2,reason:'repeated_preview_without_init'});
+ assert.equal(r.pending,1);assert.equal(r.lastCompletedAt,null);
+ await traceInit(f.env.DB,a.recordedAt,a.frameSha256,a.modelRevision);
+ assert.equal((await next()).retryHint,null);
+ await f.classify(old,'other');await f.classify(old,'other');
+ await traceInit(f.env.DB,a.recordedAt,a.frameSha256,a.modelRevision);
+ assert.equal((await next()).retryHint.previews,2);
+ for(let i=0;i<65;i++)await f.classify();
+ const trace=f.db.prepare('SELECT * FROM archive_scan_trace').all();
+ assert.equal(trace.length,64);assert.ok(!JSON.stringify(trace).includes('IMG_'));
+ f.db.exec('DROP TABLE archive_scan_trace');
+ assert.equal((await f.classify()).status,200);assert.equal((await next()).pending,2);
 });

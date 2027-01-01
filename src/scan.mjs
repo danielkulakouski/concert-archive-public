@@ -20,6 +20,17 @@ export async function scanSourceKey(meta,frameSha,revision) {
   return hex(await crypto.subtle.digest('SHA-256',enc.encode(JSON.stringify([meta.recordedAt,meta.sourceName,frameSha,revision]))));
 }
 export const readScan=(db,key)=>db.prepare('SELECT outcome,recorded_at,media_sha256,model_revision FROM archive_scan_items WHERE source_key=?').bind(key).first();
+// Never infer an upload, grant deletion, or advance the cursor from these observations.
+export async function traceInit(db,recordedAt,frameSha,revision) {
+  if(!recordedAt)return;
+  try {
+    // Init has no source key. Skip ambiguous matches rather than guessing.
+    await db.prepare(`INSERT INTO archive_scan_trace(source_key,stage)
+      SELECT MIN(source_key),'init_received' FROM archive_scan_items
+      WHERE outcome='pending' AND recorded_at=? AND frame_sha256=? AND model_revision=?
+      HAVING COUNT(*)=1`).bind(recordedAt,frameSha,revision).run();
+  } catch { /* Optional diagnostics. */ }
+}
 export async function scanResult(env,meta,frameSha,revision,r,cached) {
   if(!meta)return {};
   const sourceKey=await scanSourceKey(meta,frameSha,revision);
@@ -30,6 +41,11 @@ export async function scanResult(env,meta,frameSha,revision,r,cached) {
       VALUES(?,?,?,?,?,CASE WHEN ?='pending' THEN NULL ELSE unixepoch() END)
       ON CONFLICT(source_key) DO NOTHING`).bind(sourceKey,meta.recordedAt,frameSha,revision,outcome,outcome).run();
     item=await readScan(env.DB,sourceKey);
+  }
+  if(item?.outcome==='pending' && r.decision==='concert'){
+    try {
+      await env.DB.prepare("INSERT INTO archive_scan_trace(source_key,stage) VALUES(?,'preview_ready')").bind(sourceKey).run();
+    } catch { /* Optional diagnostics. */ }
   }
   return {sourceKey,recordedAt:meta.recordedAt,scanOutcome:item?.outcome||'pending',scanComplete:!!item&&item.outcome!=='pending'};
 }
@@ -76,8 +92,19 @@ export async function scanRoute(req,env,path,json,boundedBody,revision) {
     const target=retry?await readScan(env.DB,retry.source_key):null;
     const retryAt=target?.outcome==='pending'?target.recorded_at:null;
     const start=retryAt?Math.max(0,Date.parse(retryAt)-1000):date;
+    // Repeated previews without a corresponding init are a lead, not proof of a Photos error.
+    let retryHint=null;
+    try {
+      const hit=await env.DB.prepare(`SELECT s.recorded_at, COUNT(*) AS previews
+        FROM archive_scan_trace t JOIN archive_scan_items s ON s.source_key=t.source_key
+        WHERE s.model_revision=? AND s.outcome='pending' AND t.stage='preview_ready'
+          AND t.seen_at>=unixepoch()-86400 AND t.id>COALESCE(
+            (SELECT MAX(i.id) FROM archive_scan_trace i WHERE i.source_key=t.source_key AND i.stage='init_received'),0)
+        GROUP BY s.source_key HAVING COUNT(*)>=2 ORDER BY MAX(t.id) DESC LIMIT 1`).bind(revision).first();
+      if(hit)retryHint={recordedAt:hit.recorded_at,previews:hit.previews,reason:'repeated_preview_without_init'};
+    } catch { /* Older databases can still resume. */ }
     // Never use a scan checkpoint as a deletion authorization. It can skip old imports.
-    return json(200,{startDate:new Date(start).toISOString(),retryAt,lastCompletedAt:p.last_completed_at,completed:p.completed,archived:p.archived,review:p.review,pending:p.pending,batchLimit:250});
+    return json(200,{startDate:new Date(start).toISOString(),retryAt,retryHint,lastCompletedAt:p.last_completed_at,completed:p.completed,archived:p.archived,review:p.review,pending:p.pending,batchLimit:250});
   }
   if(path!=='/api/scan/complete'||req.method!=='POST')return json(405,{error:'method_not_allowed'});
   if(req.headers.get('content-type')?.split(';')[0].trim().toLowerCase()!=='application/json')return json(415,{error:'json_required'});
