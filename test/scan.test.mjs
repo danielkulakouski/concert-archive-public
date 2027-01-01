@@ -7,7 +7,7 @@ const jpeg=Uint8Array.from([255,216,255,192,0,11,8,0,16,0,16,1,1,17,0,255,217]),
 const old='2020-01-01T00:00:00Z',later='2020-01-01T00:01:00Z',sha='a'.repeat(64),md5='b'.repeat(32);
 function fixture(){
  const db=new DatabaseSync(':memory:');
- for(const name of ['0001_pilot.sql','0002_local_pilot.sql','0003_archive_controls.sql','0004_api_limits.sql','0005_upload_evidence.sql','0006_recovery.sql','0007_scan_progress.sql','0011_classifier_progress_index.sql','0013_batch_cursor.sql']) db.exec(readFileSync(new URL('../migrations/'+name,import.meta.url),'utf8'));
+ for(const name of ['0001_pilot.sql','0002_local_pilot.sql','0003_archive_controls.sql','0004_api_limits.sql','0005_upload_evidence.sql','0006_recovery.sql','0007_scan_progress.sql','0011_classifier_progress_index.sql','0013_batch_cursor.sql','0016_scan_retries.sql']) db.exec(readFileSync(new URL('../migrations/'+name,import.meta.url),'utf8'));
  db.exec('UPDATE archive_controls SET ai_enabled=1,uploads_enabled=1');
  const d1={prepare(sql){let p=[];return {bind(...v){p=v;return this;},first(){return db.prepare(sql).get(...p)||null;},run(){return db.prepare(sql).run(...p);}};}};
  let calls=0,p=.98;
@@ -74,4 +74,34 @@ test('a future standalone test cannot skip remaining chronological videos',async
  await f.classify('2025-12-01T00:00:00Z','manual');
  assert.equal((await f.mark(later)).status,409);
  assert.equal((await (await f.next()).json()).startDate,'2019-12-31T23:59:55.000Z');
+});
+test('retry a skipped concert without rolling back progress or trapping a missing asset',async()=>{
+ const f=fixture();
+ const item=await (await f.classify(old)).json();
+ f.prob(.01);const other=jpeg.slice();other[13]=18;
+ await f.classify(later,'other',other);await f.mark(later);
+ const next=async()=>await (await f.next()).json();
+ const r=await next();
+ assert.equal(r.startDate,'2019-12-31T23:59:59.000Z');
+ assert.equal(r.lastCompletedAt,'2020-01-01T00:01:00.000Z');
+ assert.equal(r.pending,1);
+ assert.equal((await next()).retryAt,null);
+ f.db.exec('UPDATE archive_scan_retries SET offered_at=unixepoch()-21601');
+ assert.equal((await next()).retryAt,r.retryAt);
+ assert.equal((await f.complete({sourceKey:item.sourceKey,sha256:sha})).status,409);
+});
+test('prioritize interrupted uploads, rotate gaps, and respect attempt limits',async()=>{
+ const f=fixture(), middle='2020-01-01T00:00:30Z';
+ await f.classify(old);const b=await (await f.classify(middle,'reserved')).json();
+ const other=jpeg.slice();other[13]=18;f.prob(.01);await f.classify(later,'other',other);await f.mark(later);
+ f.db.prepare("INSERT INTO archive_media(sha256,md5,size,filename,recorded_at,mime,state) VALUES(?,?,?,?,?,?,?)").run(sha,md5,100,'test',new Date(middle).toISOString(),'video/quicktime','reserved');
+ f.db.prepare('INSERT INTO archive_media_evidence SELECT ?,frame_sha256,model_revision FROM archive_scan_items WHERE source_key=?').run(sha,b.sourceKey);
+ const next=async()=> (await (await f.next()).json()).retryAt;
+ const add=()=>f.db.prepare('INSERT INTO archive_upload_attempts(id,sha256) VALUES(?,?)').run(crypto.randomUUID(),sha);
+ add();
+ assert.equal(await next(),new Date(old).toISOString());
+ assert.equal(await next(),null);
+ f.db.exec('DELETE FROM archive_scan_retries; UPDATE archive_upload_attempts SET issued_at=unixepoch()-1000');
+ assert.equal(await next(),new Date(middle).toISOString());
+ assert.equal(await next(),new Date(old).toISOString());
 });

@@ -56,8 +56,28 @@ export async function scanRoute(req,env,path,json,boundedBody,revision) {
       COALESCE(SUM(outcome='pending'),0) AS pending FROM archive_scan_items WHERE model_revision=?`).bind(revision,revision).first();
     const anchor=p.last_completed_at?Date.parse(p.last_completed_at):0;
     const date=Math.max(0,anchor-5000);
+    // Find Photos can omit an item. Revisit gaps independently of the monotonic cursor.
+    // Claim at most one older start per call. A missing asset must not pin every run.
+    const retry=p.last_completed_at?await env.DB.prepare(`INSERT INTO archive_scan_retries(source_key,offered_at)
+      SELECT s.source_key,unixepoch() FROM archive_scan_items s
+      LEFT JOIN archive_scan_retries r ON r.source_key=s.source_key
+      LEFT JOIN archive_media_evidence e ON e.frame_sha256=s.frame_sha256 AND e.model_revision=s.model_revision
+      LEFT JOIN archive_media m ON m.sha256=e.sha256 AND m.recorded_at=s.recorded_at
+      LEFT JOIN archive_upload_attempts a ON a.sha256=m.sha256
+      WHERE s.model_revision=? AND s.outcome='pending' AND s.recorded_at<=?
+        AND (r.offered_at IS NULL OR r.offered_at<=unixepoch()-21600)
+      GROUP BY s.source_key
+      HAVING COALESCE(MAX(a.issued_at),0)<unixepoch()-900
+        AND COUNT(CASE WHEN a.utc_day=date('now') THEN 1 END)<2 AND COUNT(a.id)<5
+      ORDER BY COALESCE(r.offered_at,0), MAX(CASE WHEN m.state='reserved' THEN 1 ELSE 0 END) DESC,
+        s.recorded_at,s.source_key LIMIT 1
+      ON CONFLICT(source_key) DO UPDATE SET offered_at=excluded.offered_at
+      RETURNING source_key`).bind(revision,new Date(date).toISOString()).first():null;
+    const target=retry?await readScan(env.DB,retry.source_key):null;
+    const retryAt=target?.outcome==='pending'?target.recorded_at:null;
+    const start=retryAt?Math.max(0,Date.parse(retryAt)-1000):date;
     // Never use a scan checkpoint as a deletion authorization. It can skip old imports.
-    return json(200,{startDate:new Date(date).toISOString(),lastCompletedAt:p.last_completed_at,completed:p.completed,archived:p.archived,review:p.review,pending:p.pending,batchLimit:250});
+    return json(200,{startDate:new Date(start).toISOString(),retryAt,lastCompletedAt:p.last_completed_at,completed:p.completed,archived:p.archived,review:p.review,pending:p.pending,batchLimit:250});
   }
   if(path!=='/api/scan/complete'||req.method!=='POST')return json(405,{error:'method_not_allowed'});
   if(req.headers.get('content-type')?.split(';')[0].trim().toLowerCase()!=='application/json')return json(415,{error:'json_required'});
