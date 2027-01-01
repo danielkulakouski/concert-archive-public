@@ -43,6 +43,11 @@ export async function scanResult(env,meta,frameSha,revision,r,cached) {
     item=await readScan(env.DB,sourceKey);
   }
   if(item?.outcome==='pending' && r.decision==='concert'){
+    const hold=await env.DB.prepare('SELECT retry_after,reason FROM archive_read_holds WHERE source_key=? AND retry_after>unixepoch()').bind(sourceKey).first();
+    // Installed Shortcuts use "uncertain" to continue before reading the original.
+    // Keep the actual decision and database outcome intact. Never emit a new preview trace for a skip.
+    if(hold)return {sourceKey,recordedAt:meta.recordedAt,scanOutcome:'uncertain',storedOutcome:'pending',
+      deferred:true,reason:hold.reason,retryAfter:new Date(hold.retry_after*1000).toISOString(),scanComplete:false,deleteAllowed:false};
     try {
       await env.DB.prepare("INSERT INTO archive_scan_trace(source_key,stage) VALUES(?,'preview_ready')").bind(sourceKey).run();
     } catch { /* Optional diagnostics. */ }
@@ -60,16 +65,31 @@ export async function scanRoute(req,env,path,json,boundedBody,revision) {
       WHERE model_revision=? AND recorded_at=? AND outcome IN ('archived','uncertain','non_concert')
       LIMIT 1 ON CONFLICT(model_revision) DO UPDATE SET recorded_at=MAX(recorded_at,excluded.recorded_at)
       RETURNING recorded_at`).bind(revision,stamp).first();
-    if(!saved)return json(409,{error:'checkpoint_unconfirmed'});
+    if(!saved){
+      // Acknowledge an already persisted deferral without advancing the completed cursor.
+      const held=await env.DB.prepare(`SELECT 1 FROM archive_scan_items s JOIN archive_read_holds h USING(source_key)
+        WHERE s.model_revision=? AND s.recorded_at=? AND s.outcome='pending' AND h.retry_after>unixepoch() LIMIT 1`).bind(revision,stamp).first();
+      if(!held)return json(409,{error:'checkpoint_unconfirmed'});
+    }
     return new Response('SAVED',{headers:{'Content-Type':'text/plain','Cache-Control':'no-store'}});
   }
   if(path==='/api/scan/next'&&req.method==='GET'){
+    try {
+      await env.DB.prepare(`INSERT INTO archive_read_windows(model_revision,last_trace)
+      SELECT ?,COALESCE(MAX(t.id),0) FROM archive_scan_trace t JOIN archive_scan_items s USING(source_key)
+      WHERE s.model_revision=? ON CONFLICT(model_revision) DO UPDATE SET last_trace=excluded.last_trace`).bind(revision,revision).run();
+    } catch(e){
+      // Existing deferrals still work if the optional trace has been removed.
+      if(!String(e).includes('no such table: archive_scan_trace'))throw e;
+    }
     const p=await env.DB.prepare(`SELECT
+      (SELECT COUNT(*) FROM archive_read_holds h JOIN archive_scan_items i USING(source_key)
+        WHERE i.model_revision=? AND i.outcome='pending' AND h.retry_after>unixepoch()) AS deferred,
       (SELECT recorded_at FROM archive_batch_cursor WHERE model_revision=?) AS last_completed_at,
       COALESCE(SUM(outcome<>'pending'),0) AS completed,
       COALESCE(SUM(outcome='archived'),0) AS archived,
       COALESCE(SUM(outcome IN ('uncertain','failed','oversized')),0) AS review,
-      COALESCE(SUM(outcome='pending'),0) AS pending FROM archive_scan_items WHERE model_revision=?`).bind(revision,revision).first();
+      COALESCE(SUM(outcome='pending'),0) AS pending FROM archive_scan_items WHERE model_revision=?`).bind(revision,revision,revision).first();
     const anchor=p.last_completed_at?Date.parse(p.last_completed_at):0;
     const date=Math.max(0,anchor-5000);
     // Find Photos can omit an item. Revisit gaps independently of the monotonic cursor.
@@ -81,6 +101,7 @@ export async function scanRoute(req,env,path,json,boundedBody,revision) {
       LEFT JOIN archive_media m ON m.sha256=e.sha256 AND m.recorded_at=s.recorded_at
       LEFT JOIN archive_upload_attempts a ON a.sha256=m.sha256
       WHERE s.model_revision=? AND s.outcome='pending' AND s.recorded_at<=?
+        AND NOT EXISTS (SELECT 1 FROM archive_read_holds h WHERE h.source_key=s.source_key AND h.retry_after>unixepoch())
         AND (r.offered_at IS NULL OR r.offered_at<=unixepoch()-21600)
       GROUP BY s.source_key
       HAVING COALESCE(MAX(a.issued_at),0)<unixepoch()-900
@@ -104,7 +125,7 @@ export async function scanRoute(req,env,path,json,boundedBody,revision) {
       if(hit)retryHint={recordedAt:hit.recorded_at,previews:hit.previews,reason:'repeated_preview_without_init'};
     } catch { /* Older databases can still resume. */ }
     // Never use a scan checkpoint as a deletion authorization. It can skip old imports.
-    return json(200,{startDate:new Date(start).toISOString(),retryAt,retryHint,lastCompletedAt:p.last_completed_at,completed:p.completed,archived:p.archived,review:p.review,pending:p.pending,batchLimit:250});
+    return json(200,{startDate:new Date(start).toISOString(),retryAt,retryHint,lastCompletedAt:p.last_completed_at,completed:p.completed,archived:p.archived,review:p.review,pending:p.pending,deferred:p.deferred,batchLimit:250});
   }
   if(path!=='/api/scan/complete'||req.method!=='POST')return json(405,{error:'method_not_allowed'});
   if(req.headers.get('content-type')?.split(';')[0].trim().toLowerCase()!=='application/json')return json(415,{error:'json_required'});

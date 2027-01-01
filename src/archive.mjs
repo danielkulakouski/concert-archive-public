@@ -111,6 +111,7 @@ async function classify(req,env,scanMode,config,revision) {
 }
 // Minimal bounded troubleshooting state: one row per authenticated API route.
 const SAFE_RESULTS=new Set([
+  'deferred',
   'ok','invalid_scan_metadata','ai_not_configured','ai_disabled','jpeg_required',
   'invalid_or_oversized_frame','invalid_jpeg_or_dimensions','daily_ai_budget_exceeded',
   'method_not_allowed','temporarily_unavailable','invalid_body','invalid_sha256',
@@ -128,7 +129,7 @@ const SAFE_FIELDS=new Set(['recordedAt','sourceName','sha256','md5','size','name
 export async function recordStage(db,path,response) {
   try {
     const value=await response.clone().json();
-    const candidate=value.error||value.status||value.scanOutcome||value.decision||'ok';
+    const candidate=value.deferred===true?'deferred':value.error||value.status||value.scanOutcome||value.decision||'ok';
     const result=SAFE_RESULTS.has(candidate)?candidate:'other';
     const fields=Array.isArray(value.invalidFields)?[...new Set(value.invalidFields.filter(f=>SAFE_FIELDS.has(f)))].sort().join(','):'';
     await db.prepare(`INSERT INTO archive_stage_status(route,http_status,result,invalid_fields,updated_at)

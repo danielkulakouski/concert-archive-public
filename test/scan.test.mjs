@@ -7,7 +7,7 @@ const jpeg=Uint8Array.from([255,216,255,192,0,11,8,0,16,0,16,1,1,17,0,255,217]),
 const old='2020-01-01T00:00:00Z',later='2020-01-01T00:01:00Z',sha='a'.repeat(64),md5='b'.repeat(32);
 function fixture(){
  const db=new DatabaseSync(':memory:');
- for(const name of ['0001_pilot.sql','0002_local_pilot.sql','0003_archive_controls.sql','0004_api_limits.sql','0005_upload_evidence.sql','0006_recovery.sql','0007_scan_progress.sql','0011_classifier_progress_index.sql','0013_batch_cursor.sql','0016_scan_retries.sql','0017_scan_trace.sql']) db.exec(readFileSync(new URL('../migrations/'+name,import.meta.url),'utf8'));
+ for(const name of ['0001_pilot.sql','0002_local_pilot.sql','0003_archive_controls.sql','0004_api_limits.sql','0005_upload_evidence.sql','0006_recovery.sql','0007_scan_progress.sql','0011_classifier_progress_index.sql','0013_batch_cursor.sql','0016_scan_retries.sql','0017_scan_trace.sql','0018_read_holds.sql']) db.exec(readFileSync(new URL('../migrations/'+name,import.meta.url),'utf8'));
  db.exec('UPDATE archive_controls SET ai_enabled=1,uploads_enabled=1');
  const d1={prepare(sql){let p=[];return {bind(...v){p=v;return this;},first(){return db.prepare(sql).get(...p)||null;},run(){return db.prepare(sql).run(...p);}};}};
  let calls=0,p=.98;
@@ -124,4 +124,40 @@ test('repeated previews flag a stalled read without skipping, storing names or c
  assert.equal(trace.length,64);assert.ok(!JSON.stringify(trace).includes('IMG_'));
  f.db.exec('DROP TABLE archive_scan_trace');
  assert.equal((await f.classify()).status,200);assert.equal((await next()).pending,2);
+});
+test('resume past an interrupted read, keep pending, and retry without extending the hold',async()=>{
+ const f=fixture(),next=async()=> (await f.next()).json();
+ await next();
+ const a=await (await f.classify()).json();
+ assert.equal(a.scanOutcome,'pending');
+ const restart=await next();
+ assert.equal(restart.deferred,1);assert.equal(restart.pending,1);assert.equal(restart.completed,0);
+ const skip=await (await f.classify()).json();
+ assert.equal(skip.scanOutcome,'uncertain');assert.equal(skip.decision,'concert');
+ assert.equal(skip.deferred,true);assert.equal(skip.scanComplete,false);assert.equal(skip.deleteAllowed,false);
+ assert.equal(await (await f.mark(old)).text(),'SAVED');
+ assert.equal((await next()).lastCompletedAt,null);
+ assert.equal((await f.complete({sourceKey:a.sourceKey,sha256:sha})).status,409);
+ const different=await (await f.classify(old,'same-second')).json();
+ assert.equal(different.scanOutcome,'pending');
+ f.prob(.01);const other=jpeg.slice();other[13]=18;
+ await f.classify(later,'later',other);await f.mark(later);
+ const run=await next();
+ assert.equal(run.lastCompletedAt,new Date(later).toISOString());
+ assert.equal(run.deferred,2);assert.equal(run.retryAt,null);
+ assert.equal((await (await f.classify()).json()).retryAfter,skip.retryAfter);
+ f.db.prepare('UPDATE archive_read_holds SET retry_after=unixepoch()-1 WHERE source_key=?').run(a.sourceKey);
+ assert.equal((await next()).retryAt,a.recordedAt);
+ assert.equal((await (await f.classify()).json()).scanOutcome,'pending');
+ assert.equal((await next()).deferred,2);
+});
+test('init clears a hold and an upload interruption is not treated as a Photos read failure',async()=>{
+ const f=fixture();await f.next();
+ const a=await (await f.classify()).json();
+ await f.next();
+ await traceInit(f.env.DB,a.recordedAt,a.frameSha256,a.modelRevision);
+ assert.equal((await (await f.next()).json()).deferred,0);
+ assert.equal((await (await f.classify()).json()).scanOutcome,'pending');
+ await traceInit(f.env.DB,a.recordedAt,a.frameSha256,a.modelRevision);
+ assert.equal((await (await f.next()).json()).deferred,0);
 });

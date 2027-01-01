@@ -211,3 +211,9 @@ MIT.
 Apply migration 0017 to enable private diagnostics. The last 64 preview-ready and upload-init observations reference existing scan records. No extra filenames, photos, or credentials are stored. The next batch response includes a retryHint when the same pending item has at least two preview observations in the last 24 hours without a matching initialization since those previews. An ambiguous capture time and frame match cannot reliably identify the source. Treat the hint as a lead only. It never authorizes deletion or advances progress.
 
 If Photos stops the helper after classification, check the capture time, then test the file name, file size and both hash actions separately on the phone. A preview can succeed before the full file is available. Keep the original until recovery is verified.
+
+### Continuing after a Photos read failure
+
+Apply migration 0018 after 0017 before upgrading the Worker. Run one batch at a time. If a batch stops after a concert preview but before upload initialization, restart the batch. On the next batch start the Worker temporarily holds the final unmatched preview for 24 hours. Cancellation or a lost response at the same step can also cause a hold. Errors before classification cannot be identified this way.
+
+A held source remains pending. For compatibility with installed Shortcuts the response uses the existing skip branch (`scanOutcome=uncertain`) with `decision=concert`, `deferred=true`, `storedOutcome=pending` and `scanComplete=false`. Acknowledging that hold alone never advances the completed cursor. Later completed videos can advance normally. The next-batch response reports the active deferred count. Once eligible, a held clip can be retried during a later batch through normal scanning or gap retries. No background job reads the phone. A hold neither proves a Photos failure nor permits deleting anything.
