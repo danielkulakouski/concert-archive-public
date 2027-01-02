@@ -54,8 +54,63 @@ export async function scanResult(env,meta,frameSha,revision,r,cached) {
   }
   return {sourceKey,recordedAt:meta.recordedAt,scanOutcome:item?.outcome||'pending',scanComplete:!!item&&item.outcome!=='pending'};
 }
-export const isScanPath=p=>p==='/api/scan/checkpoint'||p==='/api/scan/next'||p==='/api/scan/complete';
+async function closeWindow(db,revision){
+    try {
+      await db.prepare(`INSERT INTO archive_read_windows(model_revision,last_trace)
+      SELECT ?,COALESCE(MAX(t.id),0) FROM archive_scan_trace t JOIN archive_scan_items s USING(source_key)
+      WHERE s.model_revision=? ON CONFLICT(model_revision) DO UPDATE SET last_trace=excluded.last_trace`).bind(revision,revision).run();
+    } catch(e){
+      // Existing deferrals still work if the optional trace has been removed.
+      if(!String(e).includes('no such table: archive_scan_trace'))throw e;
+    }
+}
+// Inventory is transient. A metadata match can only suppress work, never verify a file.
+async function reconcile(req,db,revision,json,boundedBody){
+  if(req.method!=='POST')return json(405,{error:'method_not_allowed'});
+  if(req.headers.get('content-type')?.split(';')[0].trim().toLowerCase()!=='application/json')return json(415,{error:'json_required'});
+  let list;
+  try{
+    const body=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(await boundedBody(req,4*1024*1024)));
+    list=body.inventory.split(/\r?\n/).filter(Boolean);
+    if(!list.length||list.length>25000||String(list.length)!==String(body.count))throw Error();
+    list=list.map((line,i)=>{
+      const match=/^i([0-9]+)\|([^|]+)\|([^\x00-\x1f\x7f]{1,255})$/.exec(line);
+      if(!match||match[1]!==String(i+1)||!DATE_FORMAT.test(match[2]))throw Error();
+      return {recordedAt:new Date(match[2]).toISOString(),sourceName:match[3]};
+    });
+  }catch{return json(400,{error:'invalid_inventory'});}
+  await closeWindow(db,revision);
+  const rows=await db.prepare(`SELECT s.source_key,s.recorded_at,s.frame_sha256,s.outcome,
+    COALESCE(h.retry_after>unixepoch(),0) held FROM archive_scan_items s
+    LEFT JOIN archive_read_holds h USING(source_key) WHERE s.model_revision=?`).bind(revision).all();
+  const byTime=new Map(),counts=new Map();
+  for(const r of rows.results){
+    if(!byTime.has(r.recorded_at))byTime.set(r.recorded_at,[]);
+    byTime.get(r.recorded_at).push(r);
+  }
+  const identity=m=>JSON.stringify([m.recordedAt,m.sourceName]);
+  for(const meta of list)counts.set(identity(meta),(counts.get(identity(meta))||0)+1);
+  const plan=Object.fromEntries(list.map((_,i)=>['i'+(i+1),'SKIP'])),missing=[],retry=[];
+  let held=0,known=0;
+  for(const [i,meta] of list.entries()){
+    const candidates=byTime.get(meta.recordedAt)||[];
+    let hit;
+    for(const r of candidates){
+      if(await scanSourceKey(meta,r.frame_sha256,revision)===r.source_key){hit=r;break;}
+    }
+    if(hit?.held){held++;continue;}
+    if(!hit||counts.get(identity(meta))>1)missing.push(i+1);
+    else if(hit.outcome==='pending')retry.push(i+1);
+    else known++;
+  }
+  const selected=[...missing,...retry].slice(0,250);
+  for(const i of selected)plan['i'+i]='RUN';
+  return json(200,{...plan,status:'READY',known,held,missing:missing.length,retry:retry.length,
+    summary:'Checked '+list.length+' videos. '+missing.length+' unmatched, '+retry.length+' pending, '+held+' deferred. Selected '+selected.length+' for normal processing.'});
+}
+export const isScanPath=p=>p==='/api/scan/reconcile'||p==='/api/scan/checkpoint'||p==='/api/scan/next'||p==='/api/scan/complete';
 export async function scanRoute(req,env,path,json,boundedBody,revision) {
+  if(path==='/api/scan/reconcile')return reconcile(req,env.DB,revision,json,boundedBody);
   if(path==='/api/scan/checkpoint'&&req.method==='POST'){
     const raw=req.headers.get('x-archive-recorded-at');
     if(!raw||!DATE_FORMAT.test(raw)||!Number.isFinite(Date.parse(raw)))return json(400,{error:'invalid_scan_metadata'});
@@ -74,14 +129,7 @@ export async function scanRoute(req,env,path,json,boundedBody,revision) {
     return new Response('SAVED',{headers:{'Content-Type':'text/plain','Cache-Control':'no-store'}});
   }
   if(path==='/api/scan/next'&&req.method==='GET'){
-    try {
-      await env.DB.prepare(`INSERT INTO archive_read_windows(model_revision,last_trace)
-      SELECT ?,COALESCE(MAX(t.id),0) FROM archive_scan_trace t JOIN archive_scan_items s USING(source_key)
-      WHERE s.model_revision=? ON CONFLICT(model_revision) DO UPDATE SET last_trace=excluded.last_trace`).bind(revision,revision).run();
-    } catch(e){
-      // Existing deferrals still work if the optional trace has been removed.
-      if(!String(e).includes('no such table: archive_scan_trace'))throw e;
-    }
+    await closeWindow(env.DB,revision);
     const p=await env.DB.prepare(`SELECT
       (SELECT COUNT(*) FROM archive_read_holds h JOIN archive_scan_items i USING(source_key)
         WHERE i.model_revision=? AND i.outcome='pending' AND h.retry_after>unixepoch()) AS deferred,
@@ -125,7 +173,7 @@ export async function scanRoute(req,env,path,json,boundedBody,revision) {
       if(hit)retryHint={recordedAt:hit.recorded_at,previews:hit.previews,reason:'repeated_preview_without_init'};
     } catch { /* Older databases can still resume. */ }
     // Never use a scan checkpoint as a deletion authorization. It can skip old imports.
-    return json(200,{startDate:new Date(start).toISOString(),retryAt,retryHint,lastCompletedAt:p.last_completed_at,completed:p.completed,archived:p.archived,review:p.review,pending:p.pending,deferred:p.deferred,batchLimit:250});
+    return json(200,{resumeAt:new Date(start).toISOString(),startDate:new Date(Math.max(0,start-36*3600000)).toISOString(),retryAt,retryHint,lastCompletedAt:p.last_completed_at,completed:p.completed,archived:p.archived,review:p.review,pending:p.pending,deferred:p.deferred,batchLimit:250});
   }
   if(path!=='/api/scan/complete'||req.method!=='POST')return json(405,{error:'method_not_allowed'});
   if(req.headers.get('content-type')?.split(';')[0].trim().toLowerCase()!=='application/json')return json(415,{error:'json_required'});

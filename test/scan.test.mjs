@@ -9,7 +9,7 @@ function fixture(){
  const db=new DatabaseSync(':memory:');
  for(const name of ['0001_pilot.sql','0002_local_pilot.sql','0003_archive_controls.sql','0004_api_limits.sql','0005_upload_evidence.sql','0006_recovery.sql','0007_scan_progress.sql','0011_classifier_progress_index.sql','0013_batch_cursor.sql','0016_scan_retries.sql','0017_scan_trace.sql','0018_read_holds.sql']) db.exec(readFileSync(new URL('../migrations/'+name,import.meta.url),'utf8'));
  db.exec('UPDATE archive_controls SET ai_enabled=1,uploads_enabled=1');
- const d1={prepare(sql){let p=[];return {bind(...v){p=v;return this;},first(){return db.prepare(sql).get(...p)||null;},run(){return db.prepare(sql).run(...p);}};}};
+ const d1={prepare(sql){let p=[];return {bind(...v){p=v;return this;},all(){return {results:db.prepare(sql).all(...p)};},first(){return db.prepare(sql).get(...p)||null;},run(){return db.prepare(sql).run(...p);}};}};
  let calls=0,p=.98;
  const env={PILOT_HOST:host,SHORTCUT_TOKEN:token,DB:d1,AI:{async run(){calls++;return {answers:{concert:{noul:p}}};}}};
  return {db,env,calls:()=>calls,prob:v=>{p=v;},classify:(date=old,name='IMG_001',frame=jpeg)=>archive.fetch(new Request('https://'+host+'/api/scan/classify',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'image/jpeg','X-Archive-Recorded-At':date,'X-Archive-Source-Name':name},body:frame}),env),
@@ -21,20 +21,20 @@ test('non-concert scans complete and update overlapped date; duplicate uses cach
  const f=fixture();f.prob(.01);
  let r=await f.classify();let b=await r.json();assert.equal(r.status,200);assert.equal(b.scanComplete,true);assert.equal(b.scanOutcome,'non_concert');assert.match(b.sourceKey,/^[a-f0-9]{64}$/);
  assert.equal(await (await f.mark(old)).text(),"SAVED");
- let next=await (await f.next()).json();assert.equal(next.startDate,'2019-12-31T23:59:55.000Z');assert.equal(next.completed,1);assert.equal(f.calls(),1);
+ let next=await (await f.next()).json();assert.equal(next.resumeAt,'2019-12-31T23:59:55.000Z');assert.equal(next.completed,1);assert.equal(f.calls(),1);
  r=await f.classify();b=await r.json();assert.equal(b.cached,true);assert.equal(b.scanComplete,true);assert.equal(f.calls(),1);
 });
 test('concert checkpoint is pending until recovery confirmed; manual scans do not move the cursor',async()=>{
  const f=fixture();let r=await f.classify();let b=await r.json();assert.equal(b.scanComplete,false);const key=b.sourceKey;
  assert.equal((await f.complete({sourceKey:key,sha256:sha})).status,409);
- let next=await (await f.next()).json();assert.equal(next.startDate,'1970-01-01T00:00:00.000Z');assert.equal(next.pending,1);
+ let next=await (await f.next()).json();assert.equal(next.resumeAt,'1970-01-01T00:00:00.000Z');assert.equal(next.pending,1);
  f.prob(.01);const other=jpeg.slice();other[13]=18;await f.classify(later,'IMG_002',other);
- next=await (await f.next()).json();assert.equal(next.startDate,'1970-01-01T00:00:00.000Z');assert.equal((await f.mark(old)).status,409);
+ next=await (await f.next()).json();assert.equal(next.resumeAt,'1970-01-01T00:00:00.000Z');assert.equal((await f.mark(old)).status,409);
  f.db.prepare("INSERT INTO archive_media(sha256,md5,size,filename,recorded_at,mime,state) VALUES(?,?,?,?,?,?,?)").run(sha,md5,100,'test',old,'video/quicktime','md5_verified');
  f.db.prepare("INSERT INTO archive_recovery_receipts(id,sha256,recovered_sha256,method) VALUES(?,?,?,'owner_manual_confirmation')").run('test-recovery',sha,sha);
  r=await f.complete({sourceKey:key,sha256:sha});b=await r.json();assert.equal(b.scanOutcome,'archived');assert.equal(b.scanComplete,true);assert.equal(b.deleteAllowed,false);
  await f.mark(later);await f.mark(old);
- next=await (await f.next()).json();assert.equal(next.startDate,'2020-01-01T00:00:55.000Z');assert.equal(next.archived,1);
+ next=await (await f.next()).json();assert.equal(next.resumeAt,'2020-01-01T00:00:55.000Z');assert.equal(next.archived,1);
  r=await f.classify();b=await r.json();assert.equal(b.scanOutcome,'archived');assert.equal(b.scanComplete,true);
 });
 test('invalid dates cannot advance; oversized review must be greater than limit',async()=>{
@@ -58,7 +58,7 @@ test('changing criteria resets only the matching scan checkpoint and rejects sta
  f.env.ARCHIVE_MATCH_INSTRUCTIONS='Is someone clearly playing a musical instrument?';
  const next=await (await f.next()).json();
  assert.equal(next.completed,0);assert.equal(next.pending,0);
- assert.equal(next.startDate,'1970-01-01T00:00:00.000Z');
+ assert.equal(next.resumeAt,'1970-01-01T00:00:00.000Z');
  assert.equal((await f.complete({sourceKey:pending.sourceKey,outcome:'oversized',size:6000000000})).status,404);
  const after=await (await f.classify()).json();
  assert.notEqual(after.modelRevision,before.modelRevision);
@@ -73,7 +73,7 @@ test('a future standalone test cannot skip remaining chronological videos',async
  assert.equal((await f.mark(old)).status,200);
  await f.classify('2025-12-01T00:00:00Z','manual');
  assert.equal((await f.mark(later)).status,409);
- assert.equal((await (await f.next()).json()).startDate,'2019-12-31T23:59:55.000Z');
+ assert.equal((await (await f.next()).json()).resumeAt,'2019-12-31T23:59:55.000Z');
 });
 test('retry a skipped concert without rolling back progress or trapping a missing asset',async()=>{
  const f=fixture();
@@ -82,7 +82,7 @@ test('retry a skipped concert without rolling back progress or trapping a missin
  await f.classify(later,'other',other);await f.mark(later);
  const next=async()=>await (await f.next()).json();
  const r=await next();
- assert.equal(r.startDate,'2019-12-31T23:59:59.000Z');
+ assert.equal(r.resumeAt,'2019-12-31T23:59:59.000Z');
  assert.equal(r.lastCompletedAt,'2020-01-01T00:01:00.000Z');
  assert.equal(r.pending,1);
  assert.equal((await next()).retryAt,null);
@@ -160,4 +160,23 @@ test('init clears a hold and an upload interruption is not treated as a Photos r
  assert.equal((await (await f.classify()).json()).scanOutcome,'pending');
  await traceInit(f.env.DB,a.recordedAt,a.frameSha256,a.modelRevision);
  assert.equal((await (await f.next()).json()).deferred,0);
+});
+test('resume with padded dates and reconcile the Oct 28 gap independently of cursor',async()=>{
+ const f=fixture(), run=(inventory,count)=>archive.fetch(new Request('https://'+host+'/api/scan/reconcile',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({inventory,count})}),f.env);
+ const dates=['00:33:03','00:39:36','00:59:41','01:03:11','01:14:07','01:18:18'].map(t=>'2024-10-29T'+t+'-04:00');
+ await f.next();await f.classify(dates[0],'IMG_5075');
+ const other=jpeg.slice();other[13]=20;f.prob(.01);
+ await f.classify(later,'known',other);await f.mark(later);
+ const inv=dates.map((d,i)=>'i'+(i+1)+'|'+d+'|IMG_'+(5075+i)).join('\n')+'\ni7|'+later+'|known\ni8|'+later+'|different';
+ const plan=await (await run(inv,8)).json();
+ assert.equal(plan.held,1);assert.equal(plan.known,1);assert.equal(plan.missing,6);
+ for(const i of [2,3,4,5,6,8])assert.equal(plan['i'+i],'RUN');
+ assert.equal(plan.i1,'SKIP');assert.equal(plan.i7,'SKIP');assert.equal(plan.deleteAllowed,false);
+ assert.equal((await run(inv,9)).status,400);
+ const next=await (await f.next()).json();
+ assert.equal(next.lastCompletedAt,new Date(later).toISOString());
+ assert.equal(Date.parse(next.resumeAt)-Date.parse(next.startDate),36*3600000);
+ assert.equal(f.calls(),2);
+ const many=Array.from({length:251},(_,i)=>'i'+(i+1)+'|'+old+'|clip'+i).join('\n');
+ assert.equal((await (await run(many,251)).json()).i251,'SKIP');
 });
