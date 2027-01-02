@@ -146,12 +146,12 @@ Apply migration 0014 before deploying the gallery. For uncached tiles near the v
 
 A wrapper shortcut fetches the next cursor, finds Photos videos newer than that timestamp sorted oldest first, repeats the helper one video at a time, and stops on an unfinished item. Use small batches initially. The date cursor has a five-second overlap with deduplication; it is not a guarantee of coverage for older imports, duplicate capture timestamps, or arbitrarily reordered assets. Do not use a scan checkpoint as authorization to delete anything.
 
-When configuration and access checks are complete, optionally apply the following D1 profile to enable processing. This sets 250 new previews, 10 upload attempts and 5 GB of attempted uploads per UTC day:
+When configuration and access checks are complete, optionally apply the following D1 profile to enable processing. This sets 1,000 new previews, 10 upload attempts and 5 GB of attempted uploads per UTC day:
 
 ```sql
 UPDATE archive_controls
 SET uploads_enabled=1, ai_enabled=1,
-    ai_daily_neurons=5000,
+    ai_daily_neurons=5000, preview_estimate=5,
     upload_daily_requests=10,
     upload_daily_bytes=5000000000
 WHERE id=1;
@@ -179,9 +179,9 @@ The model, question, label, context and thresholds are hashed into a classifier 
 ## Cost and safety
 
 - R2 Standard storage and operation quotas are account-wide. Internet egress is free, but storage above the free tier and excess operations may be billed.
-- Apply migration 0012 once before deploying the updated archive Worker. Pause archive writes during migration. It preserves counters and existing settings. Skip it on databases already upgraded to these limits.
-- The archive allows 1,500 authenticated API requests and 30 recovery download requests per UTC day. A recovery downloads the archived original to verify its SHA-256 before optional deletion.
-- Each new preview counts as 20 estimated neurons. The default budget of 1,000 permits 50 previews once enabled. The maximum of 5,000 permits 250. This estimate is separate from actual Cloudflare billing. The legacy reserved_neurons column still stores 100 and is ignored by the new trigger. To retain the earlier preview count, divide the existing AI budget by five before resuming scans.
+- Apply migrations through 0019 once in order before deploying the updated archive Worker. Pause archive writes during migration. Existing counters carry over.
+- The archive allows 5,000 authenticated API requests and 30 recovery download requests per UTC day. A recovery downloads the archived original to verify its SHA-256 before optional deletion.
+- The daily preview cap equals the AI budget divided by preview_estimate, rounded down. Migration 0019 retains the previous estimate of 20. The optional profile uses 5 for Clef Flash. These are local estimates, independent of actual Cloudflare billing. Check account usage when changing models or frame sizes.
 - Daily upload attempt, byte, authenticated API, gallery and recovery-download limits are enforced server-side. Daily counters reset at midnight UTC. The total reservation cap does not reset.
 - Signed URLs expire and are scoped to a content-addressed object; upload requests cannot overwrite an existing object.
 - No API grants permission to delete source videos. An automated client recovery receipt is evidence supplied by the client, not a server-computed full-file SHA-256.

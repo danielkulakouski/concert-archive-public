@@ -50,7 +50,7 @@ for migration in sorted((root/'migrations').glob('*.sql')):
         for table, old in [('archive_api_requests',500),('archive_download_requests',10)]:
             db.execute(f"INSERT INTO {table} VALUES(date('now'),?)",(old,))
     db.executescript(migration.read_text())
-for file, name, old, limit in [('archive','LIMIT_SQL',500,1500),('uploads','DL_SQL',10,30)]:
+for file, name, old, limit in [('archive','LIMIT_SQL',500,5000),('uploads','DL_SQL',10,30)]:
     source = (root/f'src/{file}.mjs').read_text()
     query = re.search(name+r'\s*=\s*`([^`]+)`',source)[1]
     for expected in range(old+1,limit+1):
@@ -58,8 +58,16 @@ for file, name, old, limit in [('archive','LIMIT_SQL',500,1500),('uploads','DL_S
     assert db.execute(query).fetchone() is None
 fails(lambda:db.execute(ai_sql,('a'*64,)),'ai_disabled')
 db.execute('UPDATE archive_controls SET ai_enabled=1,ai_daily_neurons=5000 WHERE id=1')
+assert db.execute('SELECT preview_estimate FROM archive_controls').fetchone()==(20,)
 for i in range(250):
     db.execute(ai_sql,(f'{i:064x}',))
 fails(lambda:db.execute(ai_sql,('f'*64,)),'daily_ai_budget_exceeded')
 db.execute(ai_sql.replace('INSERT INTO','INSERT OR IGNORE INTO'),('0'*64,))
 print('Daily limit upgrade and boundaries passed')
+db.execute('UPDATE archive_controls SET preview_estimate=5 WHERE id=1')
+for i in range(250,1000):
+    db.execute(ai_sql,(f'{i:064x}',))
+fails(lambda:db.execute(ai_sql,('f'*64,)),'daily_ai_budget_exceeded')
+db.execute(ai_sql.replace('INSERT INTO','INSERT OR IGNORE INTO'),('0'*64,))
+assert db.execute('SELECT COUNT(*) FROM archive_ai_claims').fetchone()==(1000,)
+print('Expanded preview budget preserves prior usage and rejects claim 1001')
