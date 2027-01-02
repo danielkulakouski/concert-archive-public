@@ -10,7 +10,7 @@ ON CONFLICT(utc_day) DO UPDATE SET count=count+1 WHERE count<30 RETURNING count`
 // D1 batch makes reservation, classification evidence, and counted upload attempt atomic.
 export const MEDIA_SQL=`INSERT INTO archive_media(sha256,md5,size,filename,recorded_at,mime)
 VALUES(?,?,?,?,?,?) ON CONFLICT(sha256) DO NOTHING`;
-// Preserve the capture calendar day supplied by the phone, before UTC conversion.
+// Keep the first venue-local day on retry. Manual gallery overrides take precedence.
 const CAPTURE_SQL=`INSERT INTO archive_gallery_info(sha256,capture_day) VALUES(?,?)
 ON CONFLICT(sha256) DO UPDATE SET capture_day=COALESCE(archive_gallery_info.capture_day,excluded.capture_day)`;
 export const EVIDENCE_SQL=`INSERT INTO archive_media_evidence(sha256,frame_sha256,model_revision)
@@ -30,7 +30,15 @@ export function metadataIssues(b) {
   if(b.recordedAt!==undefined&&b.recordedAt!==''&&(typeof b.recordedAt!=='string'||b.recordedAt.length>40||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/.test(b.recordedAt)||!Number.isFinite(Date.parse(b.recordedAt))))issues.push('recordedAt');
   return issues;
 }
-export function parseUpload(b) {
+// The phone may be in a different zone when the archive runs.
+function venueDay(timestamp,zone){
+  if(!timestamp)return null;
+  if(!zone)return timestamp.slice(0,10);
+  const parts=new Intl.DateTimeFormat('en-US',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date(timestamp));
+  const fields=Object.fromEntries(parts.map(p=>[p.type,p.value]));
+  return [fields.year,fields.month,fields.day].join('-');
+}
+export function parseUpload(b,defaultZone='') {
   if(metadataIssues(b).length)return null;
   const sha256=digestInput(b.sha256,64),md5=digestInput(b.md5,32),frameSha256=digestInput(b.frameSha256,64),size=Number(b.size);
   // iOS Get Name may omit the extension. Keep unknown media type generic;
@@ -39,7 +47,9 @@ export function parseUpload(b) {
   const name=!b.name.includes('.')&&ext?b.name+'.'+ext:b.name;
   const mime=ext==='mov'?'video/quicktime':ext==='mp4'||ext==='m4v'?'video/mp4':'application/octet-stream';
   const recordedAt=b.recordedAt?new Date(b.recordedAt).toISOString():'';
-  const captureDay=b.recordedAt?b.recordedAt.slice(0,10):null;
+  let captureDay;
+  try {captureDay=venueDay(b.recordedAt,b.captureTimeZone||defaultZone);}
+  catch {return null;}
   return {sha256,md5,frameSha256,size,name,mime,recordedAt,captureDay};
 }
 const knownError=e=>{
@@ -77,7 +87,7 @@ function inspectResponse(json,result,extra={}) {
   return json(result.status==='integrity_failed'||result.status==='missing_object'?409:result.status==='read_failed'?503:200,{...publicResult,...extra});
 }
 async function init(b,env,json,revision){
-  const input=parseUpload(b);
+  const input=parseUpload(b,env.ARCHIVE_TIME_ZONE||'');
   if(!input)return json(400,{error:'invalid_upload_metadata',invalidFields:metadataIssues(b),maxBytes:MAX_BYTES});
   const {sha256,md5,size,frameSha256,name,mime,recordedAt,captureDay}=input;
   const proof=await env.DB.prepare("SELECT decision,probability FROM archive_ai_claims WHERE frame_sha256=? AND model_revision=?").bind(frameSha256,revision).first();

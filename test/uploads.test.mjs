@@ -136,3 +136,11 @@ test('changing matching criteria cannot use old positive evidence to reserve sto
   assert.equal(rowCount(f,'archive_media'),0);
   assert.equal(rowCount(f,'archive_upload_attempts'),0);
 });
+test('travel does not split a Vancouver show across Eastern midnight',()=>{
+ const day=(recordedAt,captureTimeZone)=>parseUpload({...input,recordedAt,captureTimeZone},'America/Vancouver').captureDay;
+ for(const stamp of ['2024-09-27T23:59:00-04:00','2024-09-28T00:18:28-04:00','2024-09-28T05:13:18Z'])assert.equal(day(stamp),'2024-09-27');
+ assert.equal(day('2024-09-28T07:00:00Z'),'2024-09-28');
+ assert.equal(day('2024-01-28T07:59:00Z'),'2024-01-27');
+ assert.equal(day('2024-09-28T05:13:18Z','America/Toronto'),'2024-09-28');
+ assert.equal(day('2024-10-29T04:33:03Z'),'2024-10-28');
+});
